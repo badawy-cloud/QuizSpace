@@ -148,6 +148,60 @@ const _bottomTabIds = ['landing', 'explore', 'rewards', 'profile'];
 /// and the bar also leaves while the drawer is open.
 const _bottomBarTabIds = {'landing', 'explore', 'rewards', 'profile', 'create'};
 
+/// What the system back button does on the shell itself. The thumb
+/// destinations (and «create») return home instead of leaving the app;
+/// every other tab keeps today's behaviour (back leaves), so a tab
+/// with its own back guard — settings mid-save — is never overridden
+/// by the shell jumping home underneath it.
+enum ShellBackAction { exit, closeDrawer, goHome }
+
+ShellBackAction shellBackActionFor(String selectedTabId,
+    {required bool drawerOpen}) {
+  if (!_bottomBarTabIds.contains(selectedTabId)) return ShellBackAction.exit;
+  if (drawerOpen) return ShellBackAction.closeDrawer;
+  return selectedTabId == 'landing'
+      ? ShellBackAction.exit
+      : ShellBackAction.goHome;
+}
+
+/// Where an initial-tab request lands. «admin» waits for the role
+/// answer, «notifications» is a sheet over home (it has no page of its
+/// own any more), and an unknown id falls back home rather than
+/// selecting nothing.
+({String tabId, bool pendingAdmin, bool openNotifications})
+    shellInitialDestination(String? start, Set<String> knownTabIds) {
+  if (start == 'admin') {
+    return (tabId: 'landing', pendingAdmin: true, openNotifications: false);
+  }
+  if (start == 'notifications') {
+    return (tabId: 'landing', pendingAdmin: false, openNotifications: true);
+  }
+  if (start != null && knownTabIds.contains(start)) {
+    return (tabId: start, pendingAdmin: false, openNotifications: false);
+  }
+  return (tabId: 'landing', pendingAdmin: false, openNotifications: false);
+}
+
+/// A badge load's answer applies only while it is still the freshest
+/// ask and still describes the account signed in now.
+bool shellBadgeLoadApplies({
+  required int generation,
+  required int currentGeneration,
+  required String loadUid,
+  required String currentUid,
+}) =>
+    generation == currentGeneration && loadUid == currentUid;
+
+/// Badge counts never render negative, whatever a server row says.
+int shellClampBadgeCount(int count) => count < 0 ? 0 : count;
+
+/// While the platform gate blocks the shell, a deep link must not push
+/// its page over the gate screen or switch tabs behind it. Legal pages
+/// stay reachable (the gate screen itself offers support/legal); every
+/// other target queues and replays once the gate lifts.
+bool shellTargetQueuesBehindGate(DeepLinkKind kind) =>
+    kind != DeepLinkKind.legal;
+
 /// Extra words the global search filter matches per destination, so
 /// «نقاط» finds المكافآت and «فلوس» finds الاشتراكات.
 const _searchKeywords = <String, String>{
@@ -195,7 +249,9 @@ class _NativeAppShellState extends State<NativeAppShell>
   /// destinations used to be built at launch, so opening the app fired every
   /// screen's first load at once, and every image on every tab was fetched
   /// whether or not the tab was ever seen.
-  final Set<int> _visited = {0};
+  /// Seeded in [initState] with the opening tab only: starting on a
+  /// deep-linked tab must not also build (and load) home underneath.
+  final Set<int> _visited = {};
 
   /// Visit counters for the two lists other screens mutate (saved quizzes
   /// toggled on cards, inbox rows read elsewhere): re-entering rebuilds
@@ -221,6 +277,12 @@ class _NativeAppShellState extends State<NativeAppShell>
   String _name = '';
   String _handle = '';
   String _planLabel = '';
+
+  /// The same label as a listenable for the kept-alive Cosmo page: the
+  /// tab list is built once, before the first profile read lands, so a
+  /// plain captured string left Cosmo's plan pill empty for the whole
+  /// session (and stale after a plan change).
+  final ValueNotifier<String> _planLabelNotifier = ValueNotifier('');
 
   /// The admin row is a drawer destination only for an admin. The tab is
   /// in the list always so every other index stays put.
@@ -295,6 +357,23 @@ class _NativeAppShellState extends State<NativeAppShell>
   /// lands and only past the post-register onboarding, so it never
   /// stacks on the onboarding sheet or a gate screen.
   bool _tourOffered = false;
+
+  /// Double-tap guards: a second tap on the bell/search/centre doors
+  /// (or a card, or a drawer row) used to stack a second sheet, tour
+  /// or pushed page over the first. Each door family guards itself —
+  /// a quiz opened from a pushed classroom page, or a page opened
+  /// from the inbox sheet, must not be blocked by the guard of the
+  /// surface it was opened from.
+  bool _notificationsSheetOpen = false;
+  bool _searchSheetOpen = false;
+  bool _tourOpen = false;
+  bool _quizPushInFlight = false;
+  bool _routePushInFlight = false;
+
+  /// A deep-link target that arrived while the platform gate blocked
+  /// the shell, replayed when the gate lifts instead of pushing its
+  /// page over the gate screen.
+  DeepLinkTarget? _pendingGateTarget;
 
   late final List<_ShellTab> _tabs = [
     _ShellTab(
@@ -393,8 +472,11 @@ class _NativeAppShellState extends State<NativeAppShell>
       page: MessagesScreen(
         repository: widget.repository,
         onUnreadChanged: (count) {
-          if (mounted && count != _unreadMessages) {
-            setState(() => _unreadMessages = count);
+          // The inbox's own count wins over any badge load in flight.
+          _unreadMessagesLoadGeneration += 1;
+          final clamped = shellClampBadgeCount(count);
+          if (mounted && clamped != _unreadMessages) {
+            setState(() => _unreadMessages = clamped);
           }
         },
       ),
@@ -504,16 +586,22 @@ class _NativeAppShellState extends State<NativeAppShell>
       title: 'Cosmo',
       icon: Icons.auto_fix_high_outlined,
       selectedIcon: Icons.auto_fix_high_rounded,
-      page: CosmoScreen(
-        repository: widget.repository,
-        onNavigate: _openFromCosmo,
-        // The Cosmo screen has its own top row of circles (Youssef,
-        // 2026-12-27: the style has no title bar), so it borrows the shell's
-        // two doors and its own plan pill's two words.
-        onMenu: () => _scaffoldKey.currentState?.openDrawer(),
-        onSearch: _openGlobalSearch,
-        planLabel: _planLabel.isEmpty ? null : 'حساب $_planLabel',
-        onUpgrade: () => _select('billing'),
+      // The plan pill reads the label through a listenable: this tab
+      // list is built once, before the profile lands, so capturing
+      // _planLabel here froze it empty for the session.
+      page: ValueListenableBuilder<String>(
+        valueListenable: _planLabelNotifier,
+        builder: (context, planLabel, _) => CosmoScreen(
+          repository: widget.repository,
+          onNavigate: _openFromCosmo,
+          // The Cosmo screen has its own top row of circles (Youssef,
+          // 2026-12-27: the style has no title bar), so it borrows the shell's
+          // two doors and its own plan pill's two words.
+          onMenu: () => _scaffoldKey.currentState?.openDrawer(),
+          onSearch: _openGlobalSearch,
+          planLabel: planLabel.isEmpty ? null : 'حساب $planLabel',
+          onUpgrade: () => _select('billing'),
+        ),
       ),
     ),
     _ShellTab(
@@ -544,8 +632,9 @@ class _NativeAppShellState extends State<NativeAppShell>
         onUnreadChanged: (count) {
           // The inbox's own count wins over any badge load in flight.
           _unreadLoadGeneration += 1;
-          if (mounted && count != _unreadNotifications) {
-            setState(() => _unreadNotifications = count);
+          final clamped = shellClampBadgeCount(count);
+          if (mounted && clamped != _unreadNotifications) {
+            setState(() => _unreadNotifications = clamped);
           }
         },
       ),
@@ -591,19 +680,16 @@ class _NativeAppShellState extends State<NativeAppShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    final start = widget.initialTab;
-    if (start == 'admin') {
-      // Role is not known on the first frame; the first profile read
-      // settles this (see _loadHeaderProfile) instead of mounting the
-      // admin page for whoever happens to be signed in.
-      _pendingAdminOpen = true;
-    } else if (start != null) {
-      final index = _tabs.indexWhere((tab) => tab.id == start);
-      if (index >= 0) {
-        _selectedIndex = index;
-        _visited.add(index);
-      }
-    }
+    // Role is not known on the first frame, so an admin start waits
+    // for the first profile read (see _loadHeaderProfile) instead of
+    // mounting the admin page for whoever happens to be signed in;
+    // a notifications start opens its sheet over home.
+    final start = shellInitialDestination(
+        widget.initialTab, {for (final tab in _tabs) tab.id});
+    _pendingAdminOpen = start.pendingAdmin;
+    _selectedIndex = _tabs.indexWhere((tab) => tab.id == start.tabId);
+    if (_selectedIndex < 0) _selectedIndex = 0;
+    _visited.add(_selectedIndex);
     widget.repository.adminAccess.addListener(_onAdminAccessChanged);
     _loadHeaderProfile();
     _loadUnreadNotifications();
@@ -616,6 +702,8 @@ class _NativeAppShellState extends State<NativeAppShell>
     _pushArrivalSubscription =
         PushService.foregroundArrivals.listen((_) => _loadUnreadNotifications());
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (start.openNotifications) _openNotifications();
       final pending = DeepLinkService.instance.takePendingLink();
       if (pending != null) _handleDeepLink(pending);
     });
@@ -628,6 +716,7 @@ class _NativeAppShellState extends State<NativeAppShell>
     _deepLinkSubscription?.cancel();
     _pushArrivalSubscription?.cancel();
     _fadeTimer?.cancel();
+    _planLabelNotifier.dispose();
     super.dispose();
   }
 
@@ -670,49 +759,72 @@ class _NativeAppShellState extends State<NativeAppShell>
   /// One router for shared links, push taps and inbox rows. Destinations
   /// the app has open for real; sections that are still web-only say so
   /// plainly instead of dead-ending or pretending.
+  bool get _gateBlocks =>
+      _gateUnknown ||
+      (_gate != null &&
+          (_gate!.maintenanceBlocks || _gate!.suspensionBlocks));
+
+  /// Pushes one shell-owned page at a time: a double tap (or a deep
+  /// link landing on an already-open page) must not stack duplicates.
+  void _pushOnce(WidgetBuilder builder) {
+    if (!mounted || _routePushInFlight) return;
+    _routePushInFlight = true;
+    Navigator.of(context)
+        .push(QsRoute(builder: builder))
+        .whenComplete(() => _routePushInFlight = false);
+  }
+
+  /// Replays a deep link that arrived behind the gate, once the gate
+  /// no longer blocks. Called wherever the gate state settles open.
+  void _replayPendingGateTarget() {
+    final pending = _pendingGateTarget;
+    if (pending == null || _gateBlocks || !mounted) return;
+    _pendingGateTarget = null;
+    _openTarget(pending);
+  }
+
   void _openTarget(DeepLinkTarget target) {
+    if (_gateBlocks && shellTargetQueuesBehindGate(target.kind)) {
+      // Behind maintenance/suspension the link waits for the gate to
+      // lift instead of pushing its page over the gate screen.
+      _pendingGateTarget = target;
+      return;
+    }
+    // A link tapped with the drawer open lands on its page, not
+    // behind the still-open drawer.
+    if (_drawerOpen) _scaffoldKey.currentState?.closeDrawer();
     switch (target.kind) {
       case DeepLinkKind.quiz:
         _openQuiz(target.value, challenge: target.challenge);
       case DeepLinkKind.referral:
-        Navigator.of(context).push(QsRoute(
-          builder: (_) => ReferralScreen(
-            repository: widget.repository,
-            initialCode: target.value,
-          ),
-        ));
+        _pushOnce((_) => ReferralScreen(
+              repository: widget.repository,
+              initialCode: target.value,
+            ));
       case DeepLinkKind.profile:
         if (target.value.isEmpty || target.value == _ownId) {
           _select('profile');
         } else {
-          Navigator.of(context).push(QsRoute(
-            builder: (_) => PublicProfileScreen(
-                repository: widget.repository, userId: target.value),
-          ));
+          _pushOnce((_) => PublicProfileScreen(
+              repository: widget.repository, userId: target.value));
         }
       case DeepLinkKind.offer:
         if (target.value.isEmpty) {
           _select('offers');
         } else {
-          Navigator.of(context).push(QsRoute(
-            builder: (_) => OfferDetailScreen(
-                repository: widget.repository, slug: target.value),
-          ));
+          _pushOnce((_) => OfferDetailScreen(
+              repository: widget.repository, slug: target.value));
         }
       case DeepLinkKind.classroomJoin:
-        Navigator.of(context).push(QsRoute(
-          builder: (_) => ClassroomsScreen(
-            repository: widget.repository,
-            initialJoinCode: target.value,
-            onOpenQuiz: _openQuiz,
-          ),
-        ));
+        _pushOnce((_) => ClassroomsScreen(
+              repository: widget.repository,
+              initialJoinCode: target.value,
+              onOpenQuiz: _openQuiz,
+            ));
       case DeepLinkKind.legal:
         final page = legalPageByKey(target.value);
-        Navigator.of(context).push(QsRoute(
-          builder: (_) =>
-              page == null ? const LegalScreen() : LegalPageScreen(page: page),
-        ));
+        _pushOnce((_) =>
+            page == null ? const LegalScreen() : LegalPageScreen(page: page));
       case DeepLinkKind.tab:
         if (target.value == 'admin' && !_isAdmin && !_roleKnown) {
           _pendingAdminOpen = true;
@@ -728,15 +840,24 @@ class _NativeAppShellState extends State<NativeAppShell>
   }
 
   int _unreadLoadGeneration = 0;
+  int _unreadMessagesLoadGeneration = 0;
 
   Future<void> _loadUnreadNotifications() async {
     final generation = ++_unreadLoadGeneration;
+    final uid = widget.repository.currentUser?.uid ?? '';
     try {
       final count = await widget.repository.loadUnreadNotificationCount();
       // Out-of-order answers must not resurrect a badge the inbox
-      // already cleared.
-      if (mounted && generation == _unreadLoadGeneration) {
-        setState(() => _unreadNotifications = count);
+      // already cleared, and an answer for the previous account must
+      // not badge whoever holds the phone now.
+      if (mounted &&
+          shellBadgeLoadApplies(
+            generation: generation,
+            currentGeneration: _unreadLoadGeneration,
+            loadUid: uid,
+            currentUid: widget.repository.currentUser?.uid ?? '',
+          )) {
+        setState(() => _unreadNotifications = shellClampBadgeCount(count));
       }
     } catch (_) {
       // No badge rather than a wrong one; the inbox itself reports the
@@ -745,9 +866,21 @@ class _NativeAppShellState extends State<NativeAppShell>
   }
 
   Future<void> _loadUnreadMessages() async {
+    // Same guard as the bell count: overlapping resume/inbox answers
+    // used to land in network order and resurrect a cleared badge.
+    final generation = ++_unreadMessagesLoadGeneration;
+    final uid = widget.repository.currentUser?.uid ?? '';
     try {
       final count = await widget.repository.loadDmUnreadCount();
-      if (mounted) setState(() => _unreadMessages = count);
+      if (mounted &&
+          shellBadgeLoadApplies(
+            generation: generation,
+            currentGeneration: _unreadMessagesLoadGeneration,
+            loadUid: uid,
+            currentUid: widget.repository.currentUser?.uid ?? '',
+          )) {
+        setState(() => _unreadMessages = shellClampBadgeCount(count));
+      }
     } catch (_) {
       // No badge rather than a wrong one; the inbox itself reports the
       // failure with a retry when opened.
@@ -755,13 +888,21 @@ class _NativeAppShellState extends State<NativeAppShell>
   }
 
   Future<void> _openQuiz(String quizId, {bool challenge = false}) async {
-    await Navigator.of(context).push(
-      QsRoute(
-          builder: (_) => QuizSolveScreen(
-              repository: widget.repository,
-              quizId: quizId,
-              challenge: challenge)),
-    );
+    // A double-tapped card pushed two solve screens; the second solve
+    // then graded over the first one's return.
+    if (!mounted || _quizPushInFlight) return;
+    _quizPushInFlight = true;
+    try {
+      await Navigator.of(context).push(
+        QsRoute(
+            builder: (_) => QuizSolveScreen(
+                repository: widget.repository,
+                quizId: quizId,
+                challenge: challenge)),
+      );
+    } finally {
+      _quizPushInFlight = false;
+    }
     // A solve may have just landed: XP, accuracy and the plays count
     // changed under the kept-alive home page. Rebuild it on return so
     // it re-reads the profile instead of keeping the pre-solve numbers.
@@ -774,23 +915,27 @@ class _NativeAppShellState extends State<NativeAppShell>
   /// The inbox, over the screen the member is on. Same list, same read
   /// state and same tap-through as the old page; only the shape changed.
   void _openNotifications() {
-    if (!mounted) return;
+    if (!mounted || _notificationsSheetOpen) return;
+    _notificationsSheetOpen = true;
     showNotificationsSheet(
       context,
       repository: widget.repository,
       onOpenTarget: _openTarget,
       onUnreadChanged: (count) {
         _unreadLoadGeneration += 1;
-        if (mounted && count != _unreadNotifications) {
-          setState(() => _unreadNotifications = count);
+        final clamped = shellClampBadgeCount(count);
+        if (mounted && clamped != _unreadNotifications) {
+          setState(() => _unreadNotifications = clamped);
         }
       },
-    );
+    ).whenComplete(() => _notificationsSheetOpen = false);
   }
 
   /// The global search door: quizzes, members and destinations, routed
   /// back through the shell so navigation stays one system.
   void _openGlobalSearch() {
+    if (!mounted || _searchSheetOpen) return;
+    _searchSheetOpen = true;
     showGlobalSearchSheet(
       context,
       repository: widget.repository,
@@ -810,23 +955,26 @@ class _NativeAppShellState extends State<NativeAppShell>
         if (member.isSelf || member.uid == _ownId) {
           _select('profile');
         } else {
-          Navigator.of(context).push(QsRoute(
-            builder: (_) => PublicProfileScreen(
-                repository: widget.repository, userId: member.uid),
-          ));
+          _pushOnce((_) => PublicProfileScreen(
+              repository: widget.repository, userId: member.uid));
         }
       },
-    );
+    ).whenComplete(() => _searchSheetOpen = false);
   }
 
   /// Tour replay from settings/drawer: always from the first step, and
   /// finishing re-syncs the server guide record best-effort.
   Future<void> _replayTour() async {
-    if (!mounted) return;
-    await showOnboardingTour(
-      context,
-      onFinished: _syncTourDone,
-    );
+    if (!mounted || _tourOpen) return;
+    _tourOpen = true;
+    try {
+      await showOnboardingTour(
+        context,
+        onFinished: _syncTourDone,
+      );
+    } finally {
+      _tourOpen = false;
+    }
   }
 
   void _syncTourDone() {
@@ -861,11 +1009,26 @@ class _NativeAppShellState extends State<NativeAppShell>
     if (!mounted) return;
     final step = await store.savedStep();
     if (!mounted) return;
-    await showOnboardingTour(
-      context,
-      startStep: step,
-      onFinished: _syncTourDone,
-    );
+    // The gate may have closed, or a deep link may have pushed its
+    // page, while the records above were read: the tour must not
+    // stack over either. Un-offer it so a later profile read (resume)
+    // can offer it on a clear shell.
+    if (_gateBlocks ||
+        _tourOpen ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      _tourOffered = false;
+      return;
+    }
+    _tourOpen = true;
+    try {
+      await showOnboardingTour(
+        context,
+        startStep: step,
+        onFinished: _syncTourDone,
+      );
+    } finally {
+      _tourOpen = false;
+    }
   }
 
   /// The gate screens' retry: re-read the platform state; reopening
@@ -891,6 +1054,7 @@ class _NativeAppShellState extends State<NativeAppShell>
       });
       if (!gate.maintenanceBlocks && !gate.suspensionBlocks) {
         _loadHeaderProfile();
+        _replayPendingGateTarget();
       }
     } catch (_) {
       if (!mounted) return;
@@ -987,22 +1151,34 @@ class _NativeAppShellState extends State<NativeAppShell>
       // admin destination asked for by the previous holder is dropped
       // rather than honoured for whoever signs in next.
       _pendingAdminOpen = false;
-      if (!_isAdmin && !_roleKnown) return;
+      // The gate copy folds too: a revocation must end the admin
+      // maintenance/suspension bypass it still carried, not only the
+      // drawer door.
+      if (!_isAdmin && !_roleKnown && _gate?.isAdmin != true) return;
       final wasAdmin = _isAdmin;
       setState(() {
         _isAdmin = false;
         _roleKnown = false;
+        _gate = _gate?.copyWith(isAdmin: false);
       });
       if (wasAdmin) _evictAdminTab();
       return;
     }
-    if (confirmed == _isAdmin && _roleKnown) return;
+    if (confirmed == _isAdmin &&
+        _roleKnown &&
+        (_gate == null || _gate!.isAdmin == confirmed)) {
+      return;
+    }
     final wasAdmin = _isAdmin;
     setState(() {
       _isAdmin = confirmed;
       _roleKnown = true;
+      // A promotion confirmed elsewhere lifts a maintenance block the
+      // stale gate copy still imposed; a demotion ends the bypass.
+      _gate = _gate?.copyWith(isAdmin: confirmed);
     });
     if (wasAdmin && !confirmed) _evictAdminTab();
+    _replayPendingGateTarget();
   }
 
   /// Leaves the admin tab and drops its kept-alive state, so loaded
@@ -1045,6 +1221,7 @@ class _NativeAppShellState extends State<NativeAppShell>
             : profile.isPremium
                 ? 'ماسي'
                 : 'مجاني';
+        _planLabelNotifier.value = _planLabel;
         _isAdmin = profile.isAdmin;
         _roleKnown = true;
         _gateUnknown = false;
@@ -1065,6 +1242,7 @@ class _NativeAppShellState extends State<NativeAppShell>
           _notice('القسم ده للإدارة بس.');
         }
       }
+      _replayPendingGateTarget();
       _maybeOfferTour(profile.onboarded);
     } catch (error) {
       if (!current()) return;
@@ -1096,8 +1274,8 @@ class _NativeAppShellState extends State<NativeAppShell>
     }
   }
 
-  Future<void> _signOut() async {
-    Navigator.of(context).pop();
+  Future<void> _signOut({bool fromDrawer = true}) async {
+    if (fromDrawer) Navigator.of(context).pop();
     try {
       await widget.repository.signOut();
     } catch (_) {
@@ -1109,6 +1287,7 @@ class _NativeAppShellState extends State<NativeAppShell>
   }
 
   bool _onScroll(ScrollNotification notification) {
+    if (!mounted) return false;
     // Only the page's own vertical scroll drives the chrome; nested
     // rails and inner lists keep their own offsets and must not make
     // the bar flicker.
@@ -1189,9 +1368,10 @@ class _NativeAppShellState extends State<NativeAppShell>
           retrying: _gateRetrying,
           retryNote: _gateNote,
           onRetry: _retryGate,
-          onSupport: () => Navigator.of(context)
-              .push(QsRoute(builder: (_) => const SupportScreen())),
-          onSignOut: () => widget.repository.signOut(),
+          onSupport: () => _pushOnce((_) => const SupportScreen()),
+          // Same caught path as the drawer's: a failed sign-out here
+          // used to surface as an unhandled async error, silently.
+          onSignOut: () => _signOut(fromDrawer: false),
         ),
       );
     }
@@ -1200,9 +1380,27 @@ class _NativeAppShellState extends State<NativeAppShell>
     final bottomSelected = _bottomTabIds.indexOf(selected.id);
     final showBottomBar =
         _bottomBarTabIds.contains(selected.id) && !_drawerOpen;
+    final backAction =
+        shellBackActionFor(selected.id, drawerOpen: _drawerOpen);
     return Directionality(
       textDirection: TextDirection.rtl,
-      child: Scaffold(
+      child: PopScope(
+        // Back from a thumb destination returns home (the kept-alive
+        // page, form included, is still there on return); back from
+        // home, and from every non-bar tab, leaves as before.
+        canPop: backAction == ShellBackAction.exit,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          switch (backAction) {
+            case ShellBackAction.closeDrawer:
+              _scaffoldKey.currentState?.closeDrawer();
+            case ShellBackAction.goHome:
+              _select('landing');
+            case ShellBackAction.exit:
+              break;
+          }
+        },
+        child: Scaffold(
         key: _scaffoldKey,
         backgroundColor: t.paper,
         drawerScrimColor: (t.isDark ? t.paperDeep : t.ink)
@@ -1272,8 +1470,7 @@ class _NativeAppShellState extends State<NativeAppShell>
             onSignOut: _signOut,
             onLegal: () {
               Navigator.of(context).pop();
-              Navigator.of(context)
-                  .push(QsRoute(builder: (_) => const LegalScreen()));
+              _pushOnce((_) => const LegalScreen());
             },
             onReplayTour: () {
               Navigator.of(context).pop();
@@ -1281,9 +1478,8 @@ class _NativeAppShellState extends State<NativeAppShell>
             },
             onReferral: () {
               Navigator.of(context).pop();
-              Navigator.of(context).push(QsRoute(
-                builder: (_) => ReferralScreen(repository: widget.repository),
-              ));
+              _pushOnce(
+                  (_) => ReferralScreen(repository: widget.repository));
             },
             versionLabel: _versionLabel,
             ),
@@ -1455,6 +1651,7 @@ class _NativeAppShellState extends State<NativeAppShell>
                 ),
             ],
           ),
+        ),
         ),
       ),
     );

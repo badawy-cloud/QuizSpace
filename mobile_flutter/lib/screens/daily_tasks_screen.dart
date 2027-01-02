@@ -9,7 +9,8 @@
 // verdict — already-claimed and not-complete are states, not errors.
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, visibleForTesting;
 import 'package:flutter/material.dart';
 
 import '../data/quizspace_repository.dart';
@@ -21,6 +22,178 @@ import '../widgets/parity_widgets.dart';
 import 'public_profile_screen.dart';
 import 'quiz_solve_screen.dart';
 import 'rewards_depth_screen.dart';
+
+/// How a claim answer reads. An unrecognised reason is NOT
+/// already-claimed: printing «اتستلمت خلاص» for e.g. a rate limit
+/// would lie about the member's reward.
+enum DailyClaimOutcome { claimed, notComplete, alreadyClaimed, unknown }
+
+@visibleForTesting
+DailyClaimOutcome dailyClaimOutcome({required bool claimed, String? reason}) {
+  if (claimed) return DailyClaimOutcome.claimed;
+  return switch (reason) {
+    'not_complete' => DailyClaimOutcome.notComplete,
+    'already_claimed' => DailyClaimOutcome.alreadyClaimed,
+    _ => DailyClaimOutcome.unknown,
+  };
+}
+
+/// Progress as shown: a malformed server count (negative progress,
+/// zero/negative target) must not crash the clamp or print
+/// «فاضل ٧ من ٥», and over-target progress reads complete, not 140%.
+@visibleForTesting
+({int shown, int total, bool complete, int remaining}) dailyTaskProgress({
+  required int progress,
+  required int target,
+}) {
+  final total = target < 1 ? 1 : target;
+  final shown = progress.clamp(0, total);
+  return (
+    shown: shown,
+    total: total,
+    complete: progress >= total,
+    remaining: total - shown,
+  );
+}
+
+/// Odds percent as printed: NaN never reaches the sheet, tiny real
+/// odds keep two decimals instead of rounding away to 0%.
+@visibleForTesting
+String dailyBoxPercentLabel(double raw) {
+  if (raw.isNaN) return '0%';
+  final value = (raw.clamp(0, 100).toDouble() * 100).round() / 100;
+  if (value == value.roundToDouble()) return '${value.round()}%';
+  var text = value.toStringAsFixed(2);
+  if (text.endsWith('0')) text = text.substring(0, text.length - 1);
+  return '$text%';
+}
+
+/// The local calendar day moved on while the tab sat open: yesterday's
+/// challenges/box must be re-read even when no countdown deadline
+/// exists to expire.
+@visibleForTesting
+bool dailyTasksDayRolledOver(DateTime lastSeen, DateTime now) =>
+    lastSeen.year != now.year ||
+    lastSeen.month != now.month ||
+    lastSeen.day != now.day;
+
+/// A passed deadline whose reload still answers with the same past
+/// deadline (server lag at Cairo midnight) retries a few times,
+/// spaced out, instead of once-ever or every tick.
+@visibleForTesting
+bool dailyTasksExpiryRetryDue({
+  required DateTime deadline,
+  required DateTime now,
+  required DateTime? lastAttempt,
+  required int attempts,
+}) =>
+    !deadline.isAfter(now) &&
+    attempts < 5 &&
+    (lastAttempt == null ||
+        now.difference(lastAttempt) >= const Duration(seconds: 90));
+
+/// Anchors a slot that only carries a seconds snapshot to a real
+/// deadline, so its countdown actually runs down and expiry reloads.
+@visibleForTesting
+DailyQuizSlot dailyQuizSlotWithDeadline(DailyQuizSlot slot, DateTime now) {
+  if (slot.nextAvailableAt != null || slot.secondsUntilRefresh <= 0) {
+    return slot;
+  }
+  return DailyQuizSlot(
+    quizId: slot.quizId,
+    title: slot.title,
+    description: slot.description,
+    questionsCount: slot.questionsCount,
+    refreshing: slot.refreshing,
+    refreshIntervalSeconds: slot.refreshIntervalSeconds,
+    secondsUntilRefresh: slot.secondsUntilRefresh,
+    nextAvailableAt: now.add(Duration(seconds: slot.secondsUntilRefresh)),
+    answered: slot.answered,
+    tier: slot.tier,
+    empty: slot.empty,
+  );
+}
+
+@visibleForTesting
+int dailyQuizSecondsLeft(DailyQuizSlot? slot, DateTime now) {
+  if (slot == null) return 0;
+  final next = slot.nextAvailableAt;
+  if (next != null) {
+    final left = next.difference(now).inSeconds;
+    return left < 0 ? 0 : left;
+  }
+  return slot.secondsUntilRefresh.clamp(0, 1 << 31);
+}
+
+/// Local claimed mark, applied the moment the database confirms (or
+/// says already-claimed) so a failed re-read cannot resurrect the
+/// claim button; the re-read then overwrites with server truth.
+@visibleForTesting
+List<DailyChallenge> dailyChallengesMarkedClaimed(
+        List<DailyChallenge> challenges, String id) =>
+    [
+      for (final challenge in challenges)
+        challenge.id == id ? challenge.copyWith(claimed: true) : challenge,
+    ];
+
+@visibleForTesting
+List<WeeklyTask> weeklyTasksMarkedClaimed(
+        List<WeeklyTask> tasks, String id, DateTime at) =>
+    [
+      for (final task in tasks)
+        task.id == id && !task.claimed ? task.copyWith(claimedAt: at) : task,
+    ];
+
+/// The box as spent, from the claim answer itself: a failed status
+/// re-read must not re-enable today's box.
+@visibleForTesting
+DailyBoxStatus dailyBoxAfterClaim(
+    DailyBoxStatus? previous, DailyBoxClaim claim) {
+  return DailyBoxStatus(
+    claimedToday: true,
+    streak: claim.streak > 0 ? claim.streak : (previous?.streak ?? 0),
+    planId: previous?.planId,
+    nextAvailableAt: claim.nextAvailableAt ?? previous?.nextAvailableAt,
+    prizeRarity: claim.rarity ?? previous?.prizeRarity,
+    prizePoints: claim.claimed ? claim.prizePoints : previous?.prizePoints,
+    prizeCoins: claim.claimed ? claim.prizeCoins : previous?.prizeCoins,
+  );
+}
+
+/// What the box paid, in words: an empty label or a 0/0 prize (a
+/// membership prize carries neither) must not print «وكسبت .».
+@visibleForTesting
+String dailyBoxPrizeText(DailyBoxClaim claim) {
+  final label = claim.prizeLabel?.trim() ?? '';
+  if (label.isNotEmpty) return label;
+  if (claim.prizePoints > 0 || claim.prizeCoins > 0) {
+    return '${claim.prizePoints} نقطة و${claim.prizeCoins} عملة';
+  }
+  return 'جائزة الصندوق';
+}
+
+/// An empty ledger page ends paging even if the server still claims
+/// more: otherwise «حمّل أكتر» re-reads the same offset forever.
+@visibleForTesting
+bool dailyLedgerHasMore(
+        {required bool serverHasMore, required int pageLength}) =>
+    serverHasMore && pageLength > 0;
+
+/// Top five plus the member's own row, one row per member: a
+/// duplicated server row must not print twice or push the member's
+/// real row out.
+@visibleForTesting
+List<VipWeeklyEntry> dailyVipShown(List<VipWeeklyEntry> entries) {
+  final seen = <String>{};
+  bool fresh(VipWeeklyEntry entry) =>
+      entry.userId.isEmpty || seen.add(entry.userId);
+  return [
+    for (final entry in entries.take(5))
+      if (fresh(entry)) entry,
+    for (final entry in entries.skip(5))
+      if (entry.isMe && fresh(entry)) entry,
+  ];
+}
 
 class DailyTasksScreen extends StatefulWidget {
   const DailyTasksScreen({super.key, required this.repository});
@@ -42,15 +215,25 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   bool _loading = true;
   Timer? _ticker;
   bool _navBusy = false;
+  StreamSubscription<dynamic>? _authSubscription;
+  String? _knownUid;
+
+  /// Bumped on account switch: reads and claims started for the
+  /// previous account may not land on (or clear busy flags of) the
+  /// new account's screen.
+  int _epoch = 0;
+  int _loadAllGeneration = 0;
+  DateTime _lastSeenDay = DateTime.now();
 
   /// Per-section load generation: the newest read of a section wins.
   /// Without it a slow pull-refresh started before a claim landed
   /// after the claim's own re-read and visually un-claimed the reward.
   final Map<String, int> _sectionGeneration = {};
 
-  /// Deadlines already auto-reloaded once, so a server still answering
-  /// with the old deadline cannot spin a reload loop every tick.
-  final Set<String> _expiryReloaded = {};
+  /// Expiry reload attempts per deadline, so a server still answering
+  /// with the old deadline retries a few spaced times (midnight lag)
+  /// instead of spinning every tick or never again.
+  final Map<String, ({DateTime at, int attempts})> _expiryAttempts = {};
 
   /// Clock for the two countdown cards only. The labels are
   /// minute-grained («بعد ٣ ساعات و٥ دقائق»), so the old one-second
@@ -60,9 +243,53 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   /// a countdown is about to expire.
   final ValueNotifier<DateTime> _now = ValueNotifier<DateTime>(DateTime.now());
 
+  String? get _currentUid {
+    try {
+      final uid = widget.repository.currentUser?.uid;
+      return (uid == null || uid.isEmpty) ? null : uid;
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    _knownUid = _currentUid;
+    // The shell is keyed by uid, so a switch normally recreates this
+    // screen; this listener is the belt to that brace for any host
+    // that keeps it mounted — the previous member's balances,
+    // challenges and box must never stay on screen or be claimable.
+    try {
+      _authSubscription = widget.repository.authChanges.listen((user) {
+        final uid = (user?.uid ?? '').isEmpty ? null : user!.uid;
+        if (uid == _knownUid) return;
+        _knownUid = uid;
+        _resetForAccount();
+      }, onError: (_) {});
+    } catch (_) {
+      _authSubscription = null;
+    }
+    _loadAll();
+    _scheduleTick();
+  }
+
+  void _resetForAccount() {
+    _epoch++;
+    _loadAllGeneration++;
+    _expiryAttempts.clear();
+    _lastSeenDay = DateTime.now();
+    if (!mounted) return;
+    setState(() {
+      _summary = null;
+      _weekly = null;
+      _vip = null;
+      _box = null;
+      _slot = null;
+      _failed.clear();
+      _busy.clear();
+      _loading = true;
+    });
     _loadAll();
     _scheduleTick();
   }
@@ -100,18 +327,45 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   /// Cairo midnight (or the slot's cooldown end) passing while this
   /// kept-alive tab sits open must fetch the new day: before, the
   /// countdown hit zero and the box stayed «اتفتح النهارده» with a
-  /// dead button until a manual pull-refresh. One quiet reload per
-  /// deadline; the fresh deadlines re-arm the ticker.
+  /// dead button until a manual pull-refresh. A passed deadline
+  /// retries a few spaced times in case the server lags at midnight,
+  /// and a calendar-day rollover reloads even with no deadline at
+  /// all (yesterday's challenges have no countdown of their own).
   void _reloadIfExpired() {
     final now = DateTime.now();
+    if (dailyTasksDayRolledOver(_lastSeenDay, now)) {
+      _lastSeenDay = now;
+      _expiryAttempts.clear();
+      _loadAll(quiet: true);
+      return;
+    }
+    _lastSeenDay = now;
     var expired = false;
-    for (final entry in {
-      'box': _box?.nextAvailableAt,
-      'slot': _slot?.nextAvailableAt,
-    }.entries) {
-      final deadline = entry.value;
-      if (deadline == null || deadline.isAfter(now)) continue;
-      if (_expiryReloaded.add('${entry.key}:${deadline.toIso8601String()}')) {
+    final sections = <String, ({bool blocked, DateTime? deadline})>{
+      'box': (
+        blocked: _box?.claimedToday ?? false,
+        deadline: _box?.nextAvailableAt
+      ),
+      'slot': (
+        blocked: (_slot?.answered ?? false) && !(_slot?.hasQuiz ?? false),
+        deadline: _slot?.nextAvailableAt,
+      ),
+    };
+    for (final entry in sections.entries) {
+      final deadline = entry.value.deadline;
+      if (!entry.value.blocked || deadline == null) continue;
+      final key = '${entry.key}:${deadline.toIso8601String()}';
+      _expiryAttempts.removeWhere(
+          (other, _) => other.startsWith('${entry.key}:') && other != key);
+      final previous = _expiryAttempts[key];
+      if (dailyTasksExpiryRetryDue(
+        deadline: deadline,
+        now: now,
+        lastAttempt: previous?.at,
+        attempts: previous?.attempts ?? 0,
+      )) {
+        _expiryAttempts[key] =
+            (at: now, attempts: (previous?.attempts ?? 0) + 1);
         expired = true;
       }
     }
@@ -120,6 +374,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
 
   @override
   void dispose() {
+    _authSubscription?.cancel();
     _ticker?.cancel();
     _now.dispose();
     super.dispose();
@@ -131,8 +386,9 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
       String section, Future<T> Function() read, void Function(T) apply) async {
     final generation = (_sectionGeneration[section] ?? 0) + 1;
     _sectionGeneration[section] = generation;
+    final epoch = _epoch;
     bool current() =>
-        mounted && _sectionGeneration[section] == generation;
+        mounted && epoch == _epoch && _sectionGeneration[section] == generation;
     try {
       final value = await read();
       if (!current()) return;
@@ -146,6 +402,8 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   }
 
   Future<void> _loadAll({bool quiet = false}) async {
+    final epoch = _epoch;
+    final generation = ++_loadAllGeneration;
     if (mounted && !quiet) setState(() => _loading = true);
     await Future.wait([
       _guard('summary', widget.repository.loadRewardsSummary,
@@ -154,14 +412,19 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
           (weekly) => _weekly = weekly),
       _guard('vip', widget.repository.loadVipWeeklyLeaderboard,
           (vip) => _vip = vip),
-      _guard('box', widget.repository.loadDailyBoxStatus,
-          (box) => _box = box),
+      _guard('box', widget.repository.loadDailyBoxStatus, (box) => _box = box),
       _guard('slot', widget.repository.loadDailyQuizSlot,
-          (slot) => _slot = slot),
+          (slot) => _slot = dailyQuizSlotWithDeadline(slot, DateTime.now())),
     ]);
-    if (mounted) setState(() => _loading = false);
+    // Only the newest load of this account owns the spinner and the
+    // ticker: an older one finishing late must not hide the skeleton
+    // while its replacement is still reading.
+    if (!mounted || epoch != _epoch || generation != _loadAllGeneration) {
+      return;
+    }
+    setState(() => _loading = false);
     // Deadlines are known now: fresh clock, tick timed to them.
-    if (mounted) _now.value = DateTime.now();
+    _now.value = DateTime.now();
     _scheduleTick();
   }
 
@@ -171,90 +434,162 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  /// Every claim outcome re-reads its section before the busy flag
+  /// clears: claimed, already-claimed and not-complete are all server
+  /// verdicts the row must reflect, and a claim whose answer was lost
+  /// (timeout after the database committed) reconciles instead of
+  /// leaving a live claim button. A confirmed claim is also marked
+  /// locally first, so a failed re-read cannot resurrect the button.
   Future<void> _claimChallenge(DailyChallenge challenge) async {
     if (!_busy.add('challenge-${challenge.id}')) return;
+    final epoch = _epoch;
     setState(() {});
     try {
       final result = await widget.repository.claimDailyChallenge(challenge.id);
-      if (!mounted) return;
-      if (result.claimed) {
-        _note(
-            'استلمت ${result.points} نقطة و${result.coins} عملة من «${challenge.name}».');
-        await _guard('summary', widget.repository.loadRewardsSummary,
-            (summary) => _summary = summary);
-      } else if (result.reason == 'not_complete') {
-        _note('التحدي لسه ما كملش. كمّله الأول وبعدين استلم المكافأة.');
-      } else {
-        _note('مكافأة التحدي ده اتستلمت النهارده خلاص.');
+      if (!mounted || epoch != _epoch) return;
+      switch (
+          dailyClaimOutcome(claimed: result.claimed, reason: result.reason)) {
+        case DailyClaimOutcome.claimed:
+          _markChallengeClaimed(challenge.id);
+          _note(result.points > 0 || result.coins > 0
+              ? 'استلمت ${result.points} نقطة و${result.coins} عملة من «${challenge.name}».'
+              : 'استلمت مكافأة «${challenge.name}».');
+        case DailyClaimOutcome.alreadyClaimed:
+          _markChallengeClaimed(challenge.id);
+          _note('مكافأة التحدي ده اتستلمت النهارده خلاص.');
+        case DailyClaimOutcome.notComplete:
+          _note('التحدي لسه ما كملش. كمّله الأول وبعدين استلم المكافأة.');
+        case DailyClaimOutcome.unknown:
+          _note(
+              'السيرفر ما أكدش الاستلام. حدّثنا الحالة، وجرّب تاني لو لسه متاحة.');
       }
     } on MobileSessionException catch (error) {
-      _note(error.message);
+      if (epoch == _epoch) _note(error.message);
     } catch (_) {
-      _note('تعذر استلام مكافأة التحدي دلوقتي. جرّب تاني.');
-    } finally {
-      _busy.remove('challenge-${challenge.id}');
-      if (mounted) setState(() {});
+      if (epoch == _epoch) {
+        _note('تعذر استلام مكافأة التحدي دلوقتي. جرّب تاني.');
+      }
     }
+    if (mounted && epoch == _epoch) {
+      await _guard('summary', widget.repository.loadRewardsSummary,
+          (summary) => _summary = summary);
+    }
+    if (epoch == _epoch) _busy.remove('challenge-${challenge.id}');
+    if (mounted && epoch == _epoch) setState(() {});
+  }
+
+  void _markChallengeClaimed(String id) {
+    final summary = _summary;
+    if (summary == null) return;
+    setState(() {
+      _summary = RewardsSummary(
+        points: summary.points,
+        coins: summary.coins,
+        level: summary.level,
+        dailyStreak: summary.dailyStreak,
+        vipTier: summary.vipTier,
+        currentLevelName: summary.currentLevelName,
+        nextLevelName: summary.nextLevelName,
+        nextLevelMinPoints: summary.nextLevelMinPoints,
+        currentVipName: summary.currentVipName,
+        nextVipName: summary.nextVipName,
+        nextVipMinPoints: summary.nextVipMinPoints,
+        badges: summary.badges,
+        recentEntries: summary.recentEntries,
+        dailyChallenges:
+            dailyChallengesMarkedClaimed(summary.dailyChallenges, id),
+        giftClaimed: summary.giftClaimed,
+        giftDayNumber: summary.giftDayNumber,
+      );
+    });
   }
 
   Future<void> _claimWeekly(WeeklyTask task) async {
     if (!_busy.add('weekly-${task.id}')) return;
+    final epoch = _epoch;
     setState(() {});
     try {
       final result = await widget.repository.claimWeeklyTask(task.id);
-      if (!mounted) return;
-      if (result.claimed) {
-        _note(
-            'استلمت ${result.points} نقطة و${result.coins} عملة من «${task.name}».');
-        await Future.wait([
-          _guard('weekly', widget.repository.loadWeeklyTasks,
-              (weekly) => _weekly = weekly),
-          _guard('summary', widget.repository.loadRewardsSummary,
-              (summary) => _summary = summary),
-        ]);
-      } else if (result.reason == 'not_complete') {
-        _note('المهمة لسه ما كملتش الأسبوع ده.');
-      } else {
-        _note('مكافأة المهمة دي اتستلمت الأسبوع ده خلاص.');
+      if (!mounted || epoch != _epoch) return;
+      switch (
+          dailyClaimOutcome(claimed: result.claimed, reason: result.reason)) {
+        case DailyClaimOutcome.claimed:
+          _markWeeklyClaimed(task.id);
+          _note(result.points > 0 || result.coins > 0
+              ? 'استلمت ${result.points} نقطة و${result.coins} عملة من «${task.name}».'
+              : 'استلمت مكافأة «${task.name}».');
+        case DailyClaimOutcome.alreadyClaimed:
+          _markWeeklyClaimed(task.id);
+          _note('مكافأة المهمة دي اتستلمت الأسبوع ده خلاص.');
+        case DailyClaimOutcome.notComplete:
+          _note('المهمة لسه ما كملتش الأسبوع ده.');
+        case DailyClaimOutcome.unknown:
+          _note(
+              'السيرفر ما أكدش الاستلام. حدّثنا الحالة، وجرّب تاني لو لسه متاحة.');
       }
     } on MobileSessionException catch (error) {
-      _note(error.message);
+      if (epoch == _epoch) _note(error.message);
     } catch (_) {
-      _note('تعذر استلام مكافأة المهمة دلوقتي. جرّب تاني.');
-    } finally {
-      _busy.remove('weekly-${task.id}');
-      if (mounted) setState(() {});
+      if (epoch == _epoch) {
+        _note('تعذر استلام مكافأة المهمة دلوقتي. جرّب تاني.');
+      }
     }
+    if (mounted && epoch == _epoch) {
+      await Future.wait([
+        _guard('weekly', widget.repository.loadWeeklyTasks,
+            (weekly) => _weekly = weekly),
+        _guard('summary', widget.repository.loadRewardsSummary,
+            (summary) => _summary = summary),
+      ]);
+    }
+    if (epoch == _epoch) _busy.remove('weekly-${task.id}');
+    if (mounted && epoch == _epoch) setState(() {});
+  }
+
+  void _markWeeklyClaimed(String id) {
+    final weekly = _weekly;
+    if (weekly == null) return;
+    setState(
+        () => _weekly = weeklyTasksMarkedClaimed(weekly, id, DateTime.now()));
   }
 
   Future<void> _claimBox() async {
     if (!_busy.add('box')) return;
+    final epoch = _epoch;
     setState(() {});
     try {
       final claim = await widget.repository.claimDailyBox();
-      if (!mounted) return;
+      if (!mounted || epoch != _epoch) return;
+      // Claimed or already-spent, today's box is spent either way:
+      // mark it before the re-read so a failed re-read cannot
+      // re-enable it.
+      setState(() => _box = dailyBoxAfterClaim(_box, claim));
       if (claim.claimed) {
-        final prize = claim.prizeLabel ??
-            '${claim.prizePoints} نقطة و${claim.prizeCoins} عملة';
-        _note('فتحت صندوق ${dailyBoxRarityLabel(claim.rarity)} وكسبت $prize.');
+        _note(
+            'فتحت صندوق ${dailyBoxRarityLabel(claim.rarity)} وكسبت ${dailyBoxPrizeText(claim)}.');
       } else {
         _note(
             'صندوق النهارده اتفتح خلاص. بيفتح تاني بعد نص الليل بتوقيت القاهرة.');
       }
+    } on MobileSessionException catch (error) {
+      if (epoch == _epoch) _note(error.message);
+    } catch (_) {
+      if (epoch == _epoch) _note('تعذر فتح صندوق اليوم دلوقتي. جرّب تاني.');
+    }
+    // Reconcile even after an error: the box may have opened while
+    // its answer was lost.
+    if (mounted && epoch == _epoch) {
       await Future.wait([
-        _guard('box', widget.repository.loadDailyBoxStatus,
-            (box) => _box = box),
+        _guard(
+            'box', widget.repository.loadDailyBoxStatus, (box) => _box = box),
         _guard('summary', widget.repository.loadRewardsSummary,
             (summary) => _summary = summary),
       ]);
-    } on MobileSessionException catch (error) {
-      _note(error.message);
-    } catch (_) {
-      _note('تعذر فتح صندوق اليوم دلوقتي. جرّب تاني.');
-    } finally {
-      _busy.remove('box');
-      if (mounted) setState(() {});
-      if (mounted) _now.value = DateTime.now();
+    }
+    if (epoch == _epoch) _busy.remove('box');
+    if (mounted && epoch == _epoch) {
+      setState(() {});
+      _now.value = DateTime.now();
       _scheduleTick();
     }
   }
@@ -287,25 +622,28 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
 
   Future<void> _refreshDaily() async {
     if (!_busy.add('slot')) return;
+    final epoch = _epoch;
     // This write supersedes any slot read still in flight.
     _sectionGeneration['slot'] = (_sectionGeneration['slot'] ?? 0) + 1;
     setState(() {});
     try {
       final slot = await widget.repository.refreshDailyQuiz();
-      if (!mounted) return;
-      setState(() => _slot = slot);
+      if (!mounted || epoch != _epoch) return;
+      setState(() => _slot = dailyQuizSlotWithDeadline(slot, DateTime.now()));
       if (!slot.hasQuiz && !slot.answered) {
         _note('التحدي اليومي لسه بيتجهز. جرّب تاني بعد شوية.');
       }
     } on MobileSessionException catch (error) {
-      _note(error.message);
+      if (epoch == _epoch) _note(error.message);
     } catch (_) {
-      _note('تعذر تجهيز التحدي اليومي دلوقتي. جرّب تاني.');
+      if (epoch == _epoch) _note('تعذر تجهيز التحدي اليومي دلوقتي. جرّب تاني.');
     } finally {
-      _busy.remove('slot');
-      if (mounted) setState(() {});
-      if (mounted) _now.value = DateTime.now();
-      _scheduleTick();
+      if (epoch == _epoch) _busy.remove('slot');
+      if (mounted && epoch == _epoch) {
+        setState(() {});
+        _now.value = DateTime.now();
+        _scheduleTick();
+      }
     }
   }
 
@@ -321,16 +659,17 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   }
 
   Future<void> _openDailyOnce(DailyQuizSlot slot) async {
+    final epoch = _epoch;
     await Navigator.of(context).push(QsRoute(
       builder: (_) =>
           QuizSolveScreen(repository: widget.repository, quizId: slot.quizId!),
     ));
-    if (!mounted) return;
+    if (!mounted || epoch != _epoch) return;
     // Back from the solve: the slot may now be answered and cooling
     // down, and the balance moved.
     await Future.wait([
       _guard('slot', widget.repository.loadDailyQuizSlot,
-          (fresh) => _slot = fresh),
+          (fresh) => _slot = dailyQuizSlotWithDeadline(fresh, DateTime.now())),
       _guard('summary', widget.repository.loadRewardsSummary,
           (summary) => _summary = summary),
     ]);
@@ -338,6 +677,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
   }
 
   void _openProfile(String userId) {
+    if (userId.trim().isEmpty) return;
     _pushOnce(() => Navigator.of(context).push(QsRoute(
           builder: (_) => PublicProfileScreen(
               repository: widget.repository, userId: userId),
@@ -368,8 +708,7 @@ class _DailyTasksScreenState extends State<DailyTasksScreen> {
       onOpenProfile: _openProfile,
       onOpenRewardsDepth: () => _pushOnce(() => Navigator.of(context).push(
             QsRoute(
-              builder: (_) =>
-                  RewardsDepthScreen(repository: widget.repository),
+              builder: (_) => RewardsDepthScreen(repository: widget.repository),
             ),
           )),
     );
@@ -490,7 +829,7 @@ class DailyTasksView extends StatelessWidget {
                 nowListenable: nowListenable,
                 builder: (now) => _DailyQuizCard(
                   slot: slot,
-                  failed: failed.contains('slot'),
+                  failed: failed.contains('slot') && slot == null,
                   busy: busy.contains('slot'),
                   now: now,
                   onRefreshDaily: onRefreshDaily,
@@ -504,7 +843,7 @@ class DailyTasksView extends StatelessWidget {
                 nowListenable: nowListenable,
                 builder: (now) => _DailyBoxCard(
                   box: box,
-                  failed: failed.contains('box'),
+                  failed: failed.contains('box') && box == null,
                   busy: busy.contains('box'),
                   now: now,
                   onClaim: onClaimBox,
@@ -518,7 +857,7 @@ class DailyTasksView extends StatelessWidget {
                 subtitle: 'بتتجدد كل يوم، والمكافأة بتتستلم مرة واحدة.',
               ),
               const SizedBox(height: QsSpace.sm),
-              if (failed.contains('summary') || summary == null)
+              if (summary == null)
                 _SectionNote(
                   text: 'تحديات النهارده لسه بتتفعّل على السيرفر.',
                   onRetry: onRefresh,
@@ -541,7 +880,7 @@ class DailyTasksView extends StatelessWidget {
                 subtitle: 'تقدمك بيتحسب من حلّك وإنشاءك طول الأسبوع.',
               ),
               const SizedBox(height: QsSpace.sm),
-              if (failed.contains('weekly') || weekly == null)
+              if (weekly == null)
                 _SectionNote(
                   text: 'مهام الأسبوع لسه بتتفعّل على السيرفر.',
                   onRetry: onRefresh,
@@ -558,7 +897,7 @@ class DailyTasksView extends StatelessWidget {
                       onClaim: () => onClaimWeekly(task),
                     ),
                   ),
-              if (summary != null && !failed.contains('summary')) ...[
+              if (summary != null) ...[
                 const SizedBox(height: QsSpace.lg),
                 _BalanceCard(summary: summary!, onShowLedger: onShowLedger),
               ],
@@ -568,7 +907,7 @@ class DailyTasksView extends StatelessWidget {
                 subtitle: 'أعلى نقاط مكافآت اتجمعت الأسبوع ده.',
               ),
               const SizedBox(height: QsSpace.sm),
-              if (failed.contains('vip') || vip == null)
+              if (vip == null)
                 _SectionNote(
                   text: 'لوحة الأسبوع لسه بتتفعّل على السيرفر.',
                   onRetry: onRefresh,
@@ -660,16 +999,7 @@ class _DailyQuizCard extends StatelessWidget {
   final VoidCallback onOpenDaily;
   final Future<void> Function() onRetry;
 
-  int get _secondsLeft {
-    final current = slot;
-    if (current == null) return 0;
-    final next = current.nextAvailableAt;
-    if (next != null) {
-      final left = next.difference(now).inSeconds;
-      return left < 0 ? 0 : left;
-    }
-    return current.secondsUntilRefresh;
-  }
+  int get _secondsLeft => dailyQuizSecondsLeft(slot, now);
 
   @override
   Widget build(BuildContext context) {
@@ -928,7 +1258,8 @@ class _TaskRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final complete = progress >= target;
+    final shown = dailyTaskProgress(progress: progress, target: target);
+    final complete = shown.complete;
     return QsCard(
       padding: const EdgeInsets.all(QsSpace.md),
       borderColor: complete && !claimed ? t.brass : null,
@@ -958,10 +1289,11 @@ class _TaskRow extends StatelessWidget {
                   ],
                 ),
               ),
-              QsPill(
-                label: '+${qsIsolate('$pointsReward')} نقطة',
-                icon: Icons.star_rounded,
-              ),
+              if (pointsReward > 0)
+                QsPill(
+                  label: '+${qsIsolate('$pointsReward')} نقطة',
+                  icon: Icons.star_rounded,
+                ),
               if (coinsReward > 0) ...[
                 const SizedBox(width: 6),
                 QsPill(
@@ -974,13 +1306,13 @@ class _TaskRow extends StatelessWidget {
           ),
           const SizedBox(height: QsSpace.sm),
           QsProgressBar(
-            value: progress.clamp(0, target),
-            total: target,
+            value: shown.shown,
+            total: shown.total,
             remainingLabel: claimed
                 ? 'المكافأة اتستلمت'
                 : complete
                     ? 'اكتمل — استلم مكافأتك'
-                    : 'فاضل ${target - progress} من $target',
+                    : 'فاضل ${shown.remaining} من ${shown.total}',
           ),
           if (complete && !claimed) ...[
             const SizedBox(height: QsSpace.sm),
@@ -1091,11 +1423,7 @@ class _VipBoard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final shown = <VipWeeklyEntry>[
-      ...entries.take(5),
-      for (final entry in entries.skip(5))
-        if (entry.isMe) entry,
-    ];
+    final shown = dailyVipShown(entries);
     return Column(
       children: [
         for (final entry in shown)
@@ -1115,7 +1443,7 @@ class _VipRow extends StatelessWidget {
   const _VipRow({required this.entry, required this.onTap});
 
   final VipWeeklyEntry entry;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1125,14 +1453,14 @@ class _VipRow extends StatelessWidget {
     return QsCard(
       padding: const EdgeInsets.all(QsSpace.md),
       borderColor: entry.isMe ? t.brass : null,
-      onTap: onTap,
+      onTap: entry.userId.trim().isEmpty ? null : onTap,
       semanticLabel: 'المركز ${entry.rank}: $name',
       child: Row(
         children: [
           SizedBox(
             width: 30,
             child: QsBidiText(
-              '${entry.rank}',
+              entry.rank < 1 ? '—' : '${entry.rank}',
               style: QsType.metric(t).copyWith(
                 fontSize: 16,
                 color: entry.rank <= 3 ? t.accent : t.inkFaint,
@@ -1186,6 +1514,7 @@ class _OddsSheetState extends State<_OddsSheet> {
   DailyBoxOdds? _odds;
   bool _loading = true;
   bool _failed = false;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -1194,6 +1523,7 @@ class _OddsSheetState extends State<_OddsSheet> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
         _loading = true;
@@ -1202,11 +1532,17 @@ class _OddsSheetState extends State<_OddsSheet> {
     }
     try {
       final odds = await widget.repository.loadDailyBoxOdds();
-      if (mounted) setState(() => _odds = odds);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _odds = odds);
+      }
     } catch (_) {
-      if (mounted) setState(() => _failed = true);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _failed = true);
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -1232,10 +1568,7 @@ class OddsSheetView extends StatelessWidget {
   final bool failed;
   final Future<void> Function()? onRetry;
 
-  String _percent(double raw) {
-    final value = raw.clamp(0, 100).toDouble();
-    return value == value.roundToDouble() ? '${value.round()}%' : '$value%';
-  }
+  String _percent(double raw) => dailyBoxPercentLabel(raw);
 
   @override
   Widget build(BuildContext context) {
@@ -1362,6 +1695,7 @@ class _LedgerSheetState extends State<_LedgerSheet> {
     if (mounted) {
       setState(() {
         _loading = true;
+        _loadingMore = false;
         _failed = false;
       });
     }
@@ -1371,7 +1705,8 @@ class _LedgerSheetState extends State<_LedgerSheet> {
       setState(() {
         _entries = _deduped(page.entries);
         _nextOffset = page.entries.length;
-        _hasMore = page.hasMore;
+        _hasMore = dailyLedgerHasMore(
+            serverHasMore: page.hasMore, pageLength: page.entries.length);
       });
     } catch (_) {
       if (mounted && generation == _loadGeneration) {
@@ -1405,7 +1740,8 @@ class _LedgerSheetState extends State<_LedgerSheet> {
       setState(() {
         _entries = _deduped([..._entries, ...page.entries]);
         _nextOffset += page.entries.length;
-        _hasMore = page.hasMore;
+        _hasMore = dailyLedgerHasMore(
+            serverHasMore: page.hasMore, pageLength: page.entries.length);
       });
     } catch (_) {
       if (!mounted || generation != _loadGeneration) return;

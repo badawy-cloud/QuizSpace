@@ -15,6 +15,134 @@ import '../widgets/mascot/cosmo_mascot.dart';
 import 'billing_screen.dart';
 import 'offers_screen.dart';
 
+/// One row per quiz id, first copy wins, and rows with no usable id
+/// dropped entirely: a blank id counted in the stats, keyed the card
+/// list, and opened «رقم الاختبار غير صحيح» when tapped. A duplicated
+/// id double-counted the stats and crashed the list on a duplicate
+/// ValueKey.
+@visibleForTesting
+List<QuizModel> homeDedupeQuizzesById(List<QuizModel> quizzes) {
+  final seen = <String>{};
+  return [
+    for (final quiz in quizzes)
+      if (quiz.id.trim().isNotEmpty && seen.add(quiz.id)) quiz,
+  ];
+}
+
+/// The dashboard numbers folded from the member's own quizzes, with
+/// malformed server values kept out of the totals: a negative count
+/// must not subtract from another quiz's, a non-finite or over-scale
+/// rating must not reach the count-up text (Infinity throws in
+/// toStringAsFixed), and the continue rail's order is deterministic
+/// even when plays tie (Dart's sort is not stable).
+@visibleForTesting
+({
+  List<String> categories,
+  List<QuizModel> continueQuizzes,
+  int totalQuestions,
+  int totalPlays,
+  double averageRating,
+}) homeDashboardStats(List<QuizModel> ownQuizzes) {
+  final categories = <String>{'الكل'};
+  var questions = 0;
+  var plays = 0;
+  var weightedRatingSum = 0.0;
+  var ratings = 0;
+  var plainRatingSum = 0.0;
+  var rated = 0;
+  for (final quiz in ownQuizzes) {
+    if (quiz.category.trim().isNotEmpty) {
+      categories.add(quiz.category.trim());
+    }
+    if (quiz.questionsCount > 0) questions += quiz.questionsCount;
+    if (quiz.totalPlays > 0) plays += quiz.totalPlays;
+    final rating = quiz.averageRating;
+    if (rating.isFinite && rating > 0) {
+      // Ratings are five-star; an over-scale row reads as the top of
+      // the scale rather than inflating the average past it.
+      final bounded = rating > 5 ? 5.0 : rating;
+      plainRatingSum += bounded;
+      rated++;
+      if (quiz.ratingsCount > 0) {
+        weightedRatingSum += bounded * quiz.ratingsCount;
+        ratings += quiz.ratingsCount;
+      }
+    }
+  }
+  // Weighted by how many ratings stand behind each quiz: a plain mean
+  // of per-quiz averages let one 5-star rating outweigh fifty 3-star
+  // ones. The plain mean remains only as the fallback for rows the
+  // server sent without a ratings count.
+  final averageRating = ratings > 0
+      ? weightedRatingSum / ratings
+      : rated == 0
+          ? 0.0
+          : plainRatingSum / rated;
+  // The continue rail's order: most solved first, then title and id so
+  // ties keep one order across rebuilds — there is no per-quiz resume
+  // point to claim.
+  final continueQuizzes = ([...ownQuizzes]..sort((a, b) {
+        final byPlays = b.totalPlays.compareTo(a.totalPlays);
+        if (byPlays != 0) return byPlays;
+        final byTitle = a.title.compareTo(b.title);
+        return byTitle != 0 ? byTitle : a.id.compareTo(b.id);
+      }))
+      .take(6)
+      .toList(growable: false);
+  return (
+    categories: categories.toList(growable: false),
+    continueQuizzes: continueQuizzes,
+    totalQuestions: questions,
+    totalPlays: plays,
+    averageRating: averageRating,
+  );
+}
+
+/// Whether the advertised coupon may be drawn at [now]: a blank code,
+/// a percent outside 1–100, or an expiry already passed is a malformed
+/// or ended row, and advertising it sends the member to billing with
+/// a code the server will refuse. The server filters these too; this
+/// is the guard for a strip still mounted when its expiry passes.
+@visibleForTesting
+bool homeCouponIsDisplayable(ActiveCoupon coupon, DateTime now) {
+  if (coupon.code.trim().isEmpty) return false;
+  if (coupon.percent <= 0 || coupon.percent > 100) return false;
+  final validTo = coupon.validTo;
+  return validTo == null || validTo.isAfter(now);
+}
+
+/// The discount an offer popup may claim: only a real percent, never
+/// a negative or over-100 figure from a malformed row.
+@visibleForTesting
+int? homeOfferDiscountPercent(BillingOffer offer) {
+  final percent = offer.discountPercent;
+  if (!offer.hasCoupon || percent == null) return null;
+  return percent > 0 && percent <= 100 ? percent : null;
+}
+
+/// Double-tap guard for the doors that leave the dashboard, keyed by
+/// target: the same door tapped twice inside the window is one tap
+/// landing twice, but a different door right after (create, then a
+/// quiz card) is a second intention and must not be swallowed.
+@visibleForTesting
+class HomeActionGate {
+  final Map<String, DateTime> _lastClaimByKey = {};
+
+  bool claim(String key, DateTime now) {
+    final last = _lastClaimByKey[key];
+    if (last != null &&
+        now.difference(last) < const Duration(milliseconds: 450)) {
+      return false;
+    }
+    _lastClaimByKey[key] = now;
+    if (_lastClaimByKey.length > 64) {
+      _lastClaimByKey.removeWhere(
+          (_, at) => now.difference(at) >= const Duration(milliseconds: 450));
+    }
+    return true;
+  }
+}
+
 /// Home tab, on the paper sheet: a stamped greeting hero, odometer stats,
 /// a continue rail over the member's own quizzes, then search and cards.
 /// The shell owns all navigation chrome; this screen draws none of it.
@@ -50,6 +178,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _offerCheckedForAccount;
   bool _offerShowing = false;
   Timer? _offerRetryTimer;
+  Timer? _couponExpiryTimer;
   int _offerRetryAttempts = 0;
 
   /// One pushed route / sheet at a time from this screen: a double
@@ -122,6 +251,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _profileGeneration++;
         _couponGeneration++;
         _offerRetryTimer?.cancel();
+        _couponExpiryTimer?.cancel();
         setState(() {
           _profile = null;
           _coupon = null;
@@ -143,6 +273,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _offerRetryTimer?.cancel();
+    _couponExpiryTimer?.cancel();
     _authSubscription?.cancel();
     super.dispose();
   }
@@ -174,6 +305,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _offerCheckedForAccount = null;
         _offerRetryAttempts = 0;
         _offerRetryTimer?.cancel();
+        _couponExpiryTimer?.cancel();
       }
     });
     _onProfileReady();
@@ -198,10 +330,11 @@ class _HomeScreenState extends State<HomeScreen> {
           await widget.repository.loadBillingCatalog(forceRefresh: true);
       if (!current()) return;
       final coupon = catalog.activeCoupon;
-      if (coupon == null || coupon.code.isEmpty) {
-        // A refresh that finds no active coupon takes the strip down
-        // instead of leaving yesterday's code on screen.
-        if (_coupon != null) setState(() => _coupon = null);
+      if (coupon == null ||
+          !homeCouponIsDisplayable(coupon, DateTime.now())) {
+        // A refresh that finds no (usable) active coupon takes the
+        // strip down instead of leaving yesterday's code on screen.
+        _applyCoupon(null, account);
         return;
       }
       final prefs = await SharedPreferences.getInstance();
@@ -219,10 +352,10 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       if (!current()) return;
       if (dismissed == coupon.code) {
-        if (_coupon != null) setState(() => _coupon = null);
+        _applyCoupon(null, account);
         return;
       }
-      setState(() => _coupon = coupon);
+      _applyCoupon(coupon, account);
     } catch (_) {
       // No strip rather than a wrong one — including a strip already
       // on screen whose refresh just failed: keeping it could keep
@@ -231,13 +364,40 @@ class _HomeScreenState extends State<HomeScreen> {
       if (_couponAttemptedForAccount == account) {
         _couponAttemptedForAccount = null;
       }
-      if (current() && _coupon != null) setState(() => _coupon = null);
+      if (current()) _applyCoupon(null, account);
     }
+  }
+
+  /// Draws (or takes down) the strip and arms its expiry: a coupon
+  /// left mounted past its valid-to must not keep advertising a dead
+  /// code until the next manual refresh. The timer is capped at a
+  /// day and re-armed, so a far-off expiry never asks the platform
+  /// for an absurd duration; when it fires past the expiry the strip
+  /// comes down and the next active coupon, if any, is read live.
+  void _applyCoupon(ActiveCoupon? coupon, String account) {
+    _couponExpiryTimer?.cancel();
+    if (_coupon != coupon) setState(() => _coupon = coupon);
+    final validTo = coupon?.validTo;
+    if (coupon == null || validTo == null) return;
+    final until = validTo.difference(DateTime.now());
+    if (until <= Duration.zero) return;
+    const day = Duration(hours: 24);
+    _couponExpiryTimer = Timer(until > day ? day : until, () {
+      if (!mounted || _coupon?.code != coupon.code) return;
+      if (_accountId != account) return;
+      if (validTo.isAfter(DateTime.now())) {
+        _applyCoupon(coupon, account);
+        return;
+      }
+      _applyCoupon(null, account);
+      unawaited(_loadCouponStrip());
+    });
   }
 
   Future<void> _dismissCoupon() async {
     final coupon = _coupon;
     final account = _accountId;
+    _couponExpiryTimer?.cancel();
     setState(() => _coupon = null);
     if (coupon == null || account == null) return;
     try {
@@ -330,7 +490,13 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
       if (!current()) return;
-      final fresh = offers.where((offer) => !seen.contains(offer.id));
+      // A row with no id can never be recorded as seen (the next
+      // blank-id offer would be swallowed by it), and a row with
+      // neither title nor body is a blank popup: neither is shown.
+      final fresh = offers.where((offer) =>
+          offer.id.trim().isNotEmpty &&
+          (offer.title.trim().isNotEmpty || offer.body.trim().isNotEmpty) &&
+          !seen.contains(offer.id));
       if (fresh.isEmpty) {
         _offerRetryAttempts = 0;
         return;
@@ -358,8 +524,7 @@ class _HomeScreenState extends State<HomeScreen> {
               child: OfferPopupCard(
                 title: offer.title,
                 body: offer.body,
-                discountPercent:
-                    offer.hasCoupon ? offer.discountPercent : null,
+                discountPercent: homeOfferDiscountPercent(offer),
                 onOpen: () => unawaited(_openOffer(dialogContext, offer)),
                 onClose: () => Navigator.of(dialogContext).pop(),
               ),
@@ -382,7 +547,13 @@ class _HomeScreenState extends State<HomeScreen> {
         _onProfileReady();
       }
     } catch (_) {
-      // A promo must never block the home screen.
+      // A promo must never block the home screen — and a failed read
+      // is not a completed check: clear the marker so the next
+      // profile landing or manual refresh asks again instead of the
+      // popup being silently dead for the whole visit.
+      if (_offerCheckedForAccount == account) {
+        _offerCheckedForAccount = null;
+      }
     }
   }
 
@@ -454,7 +625,15 @@ class _HomeScreenState extends State<HomeScreen> {
     // cached copy is the server's own last answer, so the plan is right from the
     // first frame.
     if (_profile == null) {
-      final cached = await widget.repository.cachedOwnProfile();
+      // Fail-soft: a device copy that cannot be read (corrupt store,
+      // platform channel hiccup) must not strand the page on the
+      // skeleton — the fresh read below is the real answer anyway.
+      ProfileModel? cached;
+      try {
+        cached = await widget.repository.cachedOwnProfile();
+      } catch (_) {
+        cached = null;
+      }
       if (!current()) return;
       if (cached != null && _profile == null) {
         _adoptProfile(cached, stale: true);
@@ -668,30 +847,28 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
   }
 
   /// Double-tap guard for the doors that leave this page: the
-  /// callbacks return nothing to await, so repeats inside a short
-  /// window are the same tap landing twice, not two intentions.
-  DateTime? _lastActionAt;
-  bool _claimAction() {
-    final now = DateTime.now();
-    final last = _lastActionAt;
-    if (last != null &&
-        now.difference(last) < const Duration(milliseconds: 450)) {
-      return false;
-    }
-    _lastActionAt = now;
-    return true;
-  }
+  /// callbacks return nothing to await, so a repeat of the same door
+  /// inside a short window is the same tap landing twice. Keyed by
+  /// target — one shared timestamp swallowed a different door tapped
+  /// right after the first (create, then a quiz card on return).
+  final HomeActionGate _actionGate = HomeActionGate();
 
   void _openQuiz(String id) {
-    if (_claimAction()) widget.onOpenQuiz?.call(id);
+    if (_actionGate.claim('open:$id', DateTime.now())) {
+      widget.onOpenQuiz?.call(id);
+    }
   }
 
   void _createQuiz() {
-    if (_claimAction()) widget.onCreateQuiz?.call();
+    if (_actionGate.claim('create', DateTime.now())) {
+      widget.onCreateQuiz?.call();
+    }
   }
 
   void _showTakers(QuizModel quiz) {
-    if (_claimAction()) widget.onShowTakers(quiz);
+    if (_actionGate.claim('takers:${quiz.id}', DateTime.now())) {
+      widget.onShowTakers(quiz);
+    }
   }
 
   bool get _active => _query.trim().isNotEmpty || _category != 'الكل';
@@ -750,7 +927,17 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
 
   Future<void> _runSearch() async {
     final search = widget.onSearch;
-    if (search == null) return;
+    if (search == null) {
+      // No server door wired: say so instead of leaving «بندوّر على
+      // السيرفر…» (and the suppressed empty state) up forever.
+      if (!mounted) return;
+      setState(() {
+        _searching = false;
+        _searchPending = false;
+        _searchError = 'مش قادرين ندوّر على السيرفر دلوقتي. جرّب تاني.';
+      });
+      return;
+    }
     final generation = ++_generation;
     // Captured at departure: the answer is only shown if the query,
     // category and account it left for are still the ones on screen.
@@ -770,7 +957,7 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
       final rows = await search(search: query, category: category);
       if (!current()) return;
       setState(() {
-        _results = _dedupeById(rows);
+        _results = homeDedupeQuizzesById(rows);
         _searching = false;
       });
     } catch (_) {
@@ -782,20 +969,11 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
     }
   }
 
-  /// One row per quiz id, first copy wins. A duplicated id from the
-  /// server double-counted the stats, repeated in the continue rail,
-  /// and crashed the card list on a duplicate ValueKey.
-  static List<QuizModel> _dedupeById(List<QuizModel> quizzes) {
-    final seen = <String>{};
-    return [
-      for (final quiz in quizzes)
-        if (seen.add(quiz.id)) quiz,
-    ];
-  }
-
   // Derived lists/stats, memoised on the profile object: build() runs
   // on every keystroke and setState, and refolding/refiltering/resorting
   // the whole quiz list each time was synchronous work on the frame.
+  // The greeting's accuracy fold rides the same memo: completions can
+  // run to hundreds of rows and the greeting rebuilds with the page.
   ProfileModel? _derivedFor;
   List<QuizModel> _ownQuizzesCache = const [];
   List<String> _categoriesCache = const [];
@@ -803,6 +981,8 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
   int _totalQuestionsCache = 0;
   int _totalPlaysCache = 0;
   double _averageRatingCache = 0;
+  bool _hasAccuracyCache = false;
+  int _accuracyCache = 0;
   String? _visibleKey;
   List<QuizModel> _visibleCache = const [];
 
@@ -810,47 +990,16 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
     if (identical(_derivedFor, profile)) return;
     _derivedFor = profile;
     _visibleKey = null;
-    _ownQuizzesCache = _dedupeById(profile.createdQuizzes);
-    final categories = <String>{'الكل'};
-    var questions = 0;
-    var plays = 0;
-    var weightedRatingSum = 0.0;
-    var ratings = 0;
-    var plainRatingSum = 0.0;
-    var rated = 0;
-    for (final quiz in _ownQuizzesCache) {
-      if (quiz.category.trim().isNotEmpty) {
-        categories.add(quiz.category.trim());
-      }
-      questions += quiz.questionsCount;
-      plays += quiz.totalPlays;
-      if (quiz.averageRating > 0) {
-        plainRatingSum += quiz.averageRating;
-        rated++;
-        if (quiz.ratingsCount > 0) {
-          weightedRatingSum += quiz.averageRating * quiz.ratingsCount;
-          ratings += quiz.ratingsCount;
-        }
-      }
-    }
-    _categoriesCache = categories.toList(growable: false);
-    _totalQuestionsCache = questions;
-    _totalPlaysCache = plays;
-    // Weighted by how many ratings stand behind each quiz: a plain
-    // mean of per-quiz averages let one 5-star rating outweigh
-    // fifty 3-star ones. The plain mean remains only as the
-    // fallback for rows the server sent without a ratings count.
-    _averageRatingCache = ratings > 0
-        ? weightedRatingSum / ratings
-        : rated == 0
-            ? 0.0
-            : plainRatingSum / rated;
-    // The continue rail's order: most solved first, newest data we
-    // honestly have — there is no per-quiz resume point to claim.
-    _continueCache = ([..._ownQuizzesCache]
-          ..sort((a, b) => b.totalPlays.compareTo(a.totalPlays)))
-        .take(6)
-        .toList(growable: false);
+    _ownQuizzesCache = homeDedupeQuizzesById(profile.createdQuizzes);
+    final stats = homeDashboardStats(_ownQuizzesCache);
+    _categoriesCache = stats.categories;
+    _continueCache = stats.continueQuizzes;
+    _totalQuestionsCache = stats.totalQuestions;
+    _totalPlaysCache = stats.totalPlays;
+    _averageRatingCache = stats.averageRating;
+    _hasAccuracyCache =
+        profile.completions.any((item) => item.totalQuestions > 0);
+    _accuracyCache = _hasAccuracyCache ? profile.accuracy : 0;
   }
 
   List<String> get _categories {
@@ -893,7 +1042,11 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
     final header = <Widget>[
       QsRise(
           key: const ValueKey('home-header-greeting'),
-          child: _GreetingCard(profile: profile, onRefresh: widget.onRefresh)),
+          child: _GreetingCard(
+              profile: profile,
+              hasAccuracy: _hasAccuracyCache,
+              accuracy: _accuracyCache,
+              onRefresh: widget.onRefresh)),
       if (widget.couponStrip != null) ...[
         const SizedBox(
             key: ValueKey('home-header-coupon-gap'), height: QsSpace.md),
@@ -1012,19 +1165,23 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
           ],
         ),
       ),
-      AnimatedSize(
-        key: const ValueKey('home-header-search'),
-        duration: qsReduceMotion(context) ? Duration.zero : QsMotion.route,
-        curve: QsMotion.easeEnter,
-        child: _searchOpen
-            ? Padding(
-                padding: const EdgeInsets.only(top: QsSpace.md),
-                child: QsSearchField(
-                    controller: _searchController,
-                    onChanged: _onQueryChanged),
-              )
-            : const SizedBox(width: double.infinity),
-      ),
+      // Not AnimatedSize: inside the lazy list its render object
+      // re-dirtied itself during its own layout («A RenderAnimatedSize
+      // was mutated in its own performLayout») on the first frame.
+      // The field rises in instead; the controller (owned above)
+      // keeps text and focus across the header's index shifts.
+      if (_searchOpen)
+        QsRise(
+          key: const ValueKey('home-header-search'),
+          child: Padding(
+            padding: const EdgeInsets.only(top: QsSpace.md),
+            child: QsSearchField(
+                controller: _searchController, onChanged: _onQueryChanged),
+          ),
+        )
+      else
+        const SizedBox(
+            key: ValueKey('home-header-search'), width: double.infinity),
       const SizedBox(
           key: ValueKey('home-header-chips-gap'), height: QsSpace.md),
       QsRise(
@@ -1076,6 +1233,10 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
                 title: 'مفيش نتائج للبحث ده',
                 body: 'جرّب كلمة تانية أو اختار تصنيف مختلف.')
             : null;
+    // Built on the first key lookup, not every build: the callback
+    // runs once per existing child, and a linear indexWhere per child
+    // made a long own-quiz list quadratic on every header shift.
+    Map<String, int>? quizIndexById;
     return RefreshIndicator(
       onRefresh: widget.onRefresh,
       color: t.accent,
@@ -1104,9 +1265,11 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
           const quizPrefix = 'home-quiz-';
           if (key.value.startsWith(quizPrefix)) {
             final id = key.value.substring(quizPrefix.length);
-            final quizIndex =
-                quizzes.indexWhere((quiz) => quiz.id == id);
-            if (quizIndex >= 0) return header.length + quizIndex;
+            quizIndexById ??= {
+              for (var i = 0; i < quizzes.length; i++) quizzes[i].id: i,
+            };
+            final quizIndex = quizIndexById![id];
+            if (quizIndex != null) return header.length + quizIndex;
           }
           return null;
         },
@@ -1138,9 +1301,18 @@ class _HomeDashboardViewState extends State<HomeDashboardView> {
 /// word by word in the display face. The petrol-to-coral gradient that used
 /// to live here is retired with the rest of that palette.
 class _GreetingCard extends StatelessWidget {
-  const _GreetingCard({required this.profile, required this.onRefresh});
+  const _GreetingCard({
+    required this.profile,
+    required this.hasAccuracy,
+    required this.accuracy,
+    required this.onRefresh,
+  });
 
   final ProfileModel profile;
+
+  /// Folded once per profile by the dashboard's memo, not per build.
+  final bool hasAccuracy;
+  final int accuracy;
   final Future<void> Function() onRefresh;
 
   @override
@@ -1223,7 +1395,9 @@ class _GreetingCard extends StatelessWidget {
               // percent sign lands on the wrong side («%0 دقة»). The
               // numbers count up on entry, like the stat odometers.
               _CountUpPill(
-                value: profile.xp,
+                // XP never reads below zero, as on the odometers: a
+                // malformed negative row is «no XP yet», not a debt.
+                value: profile.xp < 0 ? 0 : profile.xp,
                 format: (v) => qsIsolate('$v XP'),
                 icon: Icons.bolt_rounded,
               ),
@@ -1232,15 +1406,14 @@ class _GreetingCard extends StatelessWidget {
               // Completions that carry no questions have no accuracy
               // either: profile.accuracy reads 0 there, and «0%»
               // would blame the member for empty rows.
-              if (!profile.completions
-                  .any((item) => item.totalQuestions > 0))
+              if (!hasAccuracy)
                 const QsPill(
                     label: 'الدقة —',
                     icon: Icons.speed_rounded,
                     tone: QsPillTone.neutral)
               else
                 _CountUpPill(
-                  value: profile.accuracy,
+                  value: accuracy,
                   format: (v) => 'الدقة ${qsIsolate('$v%')}',
                   icon: Icons.speed_rounded,
                 ),
@@ -1296,18 +1469,30 @@ class _MaskRiseWordsState extends State<_MaskRiseWords>
       return Text(widget.text,
           maxLines: 2, overflow: TextOverflow.ellipsis, style: widget.style);
     }
+    // Two lines at most, like the reduced-motion Text above: the
+    // animated Wrap had no cap, so a long display name wrapped line
+    // after line and pushed the whole dashboard down. The full text
+    // stays in the semantics label.
+    final lineHeight =
+        (widget.style.fontSize ?? 24) * (widget.style.height ?? 1.3);
     return Semantics(
       label: widget.text,
       child: ExcludeSemantics(
-        child: AnimatedBuilder(
-          animation: _controller,
-          builder: (context, _) => Wrap(
-            spacing: 7,
-            runSpacing: 2,
-            children: [
-              for (var i = 0; i < words.length; i++)
-                ClipRect(child: _word(words[i], i, words.length)),
-            ],
+        child: ClipRect(
+          child: ConstrainedBox(
+            constraints:
+                BoxConstraints(maxHeight: lineHeight * 2 + 2),
+            child: AnimatedBuilder(
+              animation: _controller,
+              builder: (context, _) => Wrap(
+                spacing: 7,
+                runSpacing: 2,
+                children: [
+                  for (var i = 0; i < words.length; i++)
+                    ClipRect(child: _word(words[i], i, words.length)),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -1504,6 +1689,10 @@ class _RefreshButtonState extends State<_RefreshButton>
     if (!qsReduceMotion(context)) _spin.forward(from: 0);
     try {
       await widget.onRefresh();
+    } catch (_) {
+      // The failure is already on the page (error state / stale
+      // banner); rethrowing here only made an unhandled async error
+      // out of a tap whose result the member can already see.
     } finally {
       _refreshing = false;
     }
@@ -1561,7 +1750,8 @@ class _ContinueRail extends StatelessWidget {
               child: QsCard(
               padding: const EdgeInsets.all(QsSpace.md),
               onTap: onOpenQuiz == null ? null : () => onOpenQuiz!(quiz.id),
-              semanticLabel: 'تابع ${quiz.title}',
+              semanticLabel:
+                  'تابع ${quiz.title.trim().isEmpty ? 'اختبار بدون اسم' : quiz.title.trim()}',
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1572,7 +1762,9 @@ class _ContinueRail extends StatelessWidget {
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          quiz.category.isEmpty ? 'اختبار' : quiz.category,
+                          quiz.category.trim().isEmpty
+                              ? 'اختبار'
+                              : quiz.category.trim(),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: QsType.micro(t).copyWith(
@@ -1583,14 +1775,17 @@ class _ContinueRail extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Expanded(
-                    child: Text(quiz.title,
+                    child: Text(
+                        quiz.title.trim().isEmpty
+                            ? 'اختبار بدون اسم'
+                            : quiz.title.trim(),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: QsType.cardTitle(t).copyWith(fontSize: 15)),
                   ),
                   Text(
-                    '${qsIsolate('${quiz.totalPlays}')} مرة حل · '
-                    '${qsIsolate('${quiz.questionsCount}')} سؤال',
+                    '${qsIsolate('${quiz.totalPlays < 0 ? 0 : quiz.totalPlays}')} مرة حل · '
+                    '${qsIsolate('${quiz.questionsCount < 0 ? 0 : quiz.questionsCount}')} سؤال',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: QsType.micro(t),
@@ -1623,16 +1818,38 @@ class _QuizTakersSheetState extends State<QuizTakersSheet> {
   /// fresh request on every rebuild of the sheet.
   late Future<List<TakerModel>> _takers;
 
+  /// True while a read is in flight: a double tap on «حاول تاني»
+  /// before the skeleton replaces the button fired two reads, and
+  /// the loser's error landed as an unhandled async error.
+  bool _readInFlight = false;
+
+  void _startRead() {
+    _readInFlight = true;
+    _takers = widget.repository.loadQuizTakers(widget.quiz.id);
+    _takers.then((_) {
+      _readInFlight = false;
+    }, onError: (_) {
+      _readInFlight = false;
+    });
+  }
+
   @override
   void initState() {
     super.initState();
-    _takers = widget.repository.loadQuizTakers(widget.quiz.id);
+    _startRead();
+  }
+
+  @override
+  void didUpdateWidget(covariant QuizTakersSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A sheet re-pointed at another quiz must not keep showing the
+    // previous quiz's takers under the new title.
+    if (oldWidget.quiz.id != widget.quiz.id) _startRead();
   }
 
   void _retry() {
-    setState(() {
-      _takers = widget.repository.loadQuizTakers(widget.quiz.id);
-    });
+    if (_readInFlight) return;
+    setState(_startRead);
   }
 
   @override
@@ -1649,7 +1866,10 @@ class _QuizTakersSheetState extends State<QuizTakersSheet> {
           children: [
             Text('الأعضاء الذين حلوا الاختبار', style: QsType.title(t)),
             const SizedBox(height: 4),
-            Text(quiz.title,
+            Text(
+                quiz.title.trim().isEmpty
+                    ? 'اختبار بدون اسم'
+                    : quiz.title.trim(),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: QsType.small(t)),
@@ -1663,10 +1883,15 @@ class _QuizTakersSheetState extends State<QuizTakersSheet> {
                         cards: 2, label: 'بنجيب القائمة…');
                   }
                   if (snapshot.hasError) {
+                    final error = snapshot.error;
                     return QsEmptyState(
                       icon: Icons.cloud_off_rounded,
                       title: 'تعذر تحميل القائمة',
-                      body: 'حاول مرة أخرى بعد لحظة.',
+                      // The server's own reason when it gave one,
+                      // not a generic «try again» for every cause.
+                      body: error is MobileSessionException
+                          ? error.message
+                          : 'حاول مرة أخرى بعد لحظة.',
                       action: QsPrimaryButton(
                         label: 'حاول تاني',
                         icon: Icons.refresh_rounded,
@@ -1722,11 +1947,15 @@ class _TakerTile extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(taker.name.isEmpty ? 'عضو بدون اسم' : taker.name,
+                Text(
+                    taker.name.trim().isEmpty
+                        ? 'عضو بدون اسم'
+                        : taker.name.trim(),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: QsType.cardTitle(t).copyWith(fontSize: 14.5)),
-                Text('${qsIsolate('${taker.attemptsCount}')} محاولة',
+                Text(
+                    '${qsIsolate('${taker.attemptsCount < 0 ? 0 : taker.attemptsCount}')} محاولة',
                     style: QsType.micro(t)),
               ],
             ),
