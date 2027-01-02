@@ -338,8 +338,14 @@ class ExtractionService {
     final path = storagePath.trim();
     if (url.isEmpty || path.isEmpty || path.length > 1024) return null;
     final uri = Uri.tryParse(url);
+    // https everywhere the bytes could leave the phone; plain http
+    // only to this device itself (a local worker in tests/dev).
+    final loopback = uri != null &&
+        (uri.host == '127.0.0.1' ||
+            uri.host == 'localhost' ||
+            uri.host == '::1');
     if (uri == null ||
-        uri.scheme != 'https' ||
+        (uri.scheme != 'https' && !(uri.scheme == 'http' && loopback)) ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty) {
       return null;

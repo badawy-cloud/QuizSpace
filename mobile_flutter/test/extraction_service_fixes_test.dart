@@ -50,7 +50,7 @@ class _ScriptedPolls extends ExtractionService {
   String get memberId => 'member-a';
 
   @override
-  Future<String> sessionToken() async => 'token';
+  Future<String> sessionToken({bool forceRefresh = false}) async => 'token';
 
   @override
   Future<ExtractionJob> fetchJob(String jobId, {String? token}) async {
@@ -69,7 +69,7 @@ class _Unconfigured extends ExtractionService {
   String get memberId => 'member-a';
 
   @override
-  Future<String> sessionToken() async =>
+  Future<String> sessionToken({bool forceRefresh = false}) async =>
       throw StateError('session asked before the worker guard');
 }
 
@@ -104,7 +104,7 @@ class _LocalService extends ExtractionService {
   String get memberId => owner;
 
   @override
-  Future<String> sessionToken() async => 'token';
+  Future<String> sessionToken({bool forceRefresh = false}) async => 'token';
 }
 
 /// flutter_test swaps in a mock HttpClient that answers 400 to everything;
