@@ -56,42 +56,59 @@ void quizSpaceBackgroundSyncDispatcher() {
 /// pass; the periodic pass covers whatever is left.
 @visibleForTesting
 class BackgroundPassCoordinator {
-  BackgroundPassCoordinator(this._pass, {this.maxPassesPerChain = 3});
+  BackgroundPassCoordinator(this._pass, {int maxPassesPerChain = 3})
+      // A cap below one would report success without running a
+      // single pass; the chain always runs at least the pass it
+      // was asked for.
+      : maxPassesPerChain = maxPassesPerChain < 1 ? 1 : maxPassesPerChain;
 
   final Future<bool> Function() _pass;
   final int maxPassesPerChain;
   Future<bool>? _inFlight;
+  bool _chainRunning = false;
   bool _rerunRequested = false;
 
   Future<bool> run() {
-    final inFlight = _inFlight;
-    if (inFlight != null) {
+    if (_chainRunning) {
       _rerunRequested = true;
-      return inFlight;
+      return _inFlight!;
     }
-    // The in-flight future is published before the chain starts:
-    // a pass that re-asks synchronously during its own start
-    // (before its first await) must join this chain, not find
-    // _inFlight still null and start a nested one.
+    // Marked running (and the in-flight future published) before
+    // the chain starts: a pass that re-asks synchronously during
+    // its own start (before its first await) must join this
+    // chain, not find it unstarted and begin a nested one.
+    _chainRunning = true;
     final completer = Completer<bool>();
     _inFlight = completer.future;
     _runChain().then(completer.complete, onError: completer.completeError);
-    completer.future.then((_) {
-      if (identical(_inFlight, completer.future)) _inFlight = null;
-    }, onError: (_) {
-      if (identical(_inFlight, completer.future)) _inFlight = null;
-    });
     return completer.future;
   }
 
   Future<bool> _runChain() async {
-    var result = true;
-    for (var pass = 0; pass < maxPassesPerChain; pass++) {
+    try {
+      var result = true;
+      for (var pass = 0; pass < maxPassesPerChain; pass++) {
+        _rerunRequested = false;
+        result = await _pass();
+        if (!_rerunRequested) break;
+      }
+      return result;
+    } finally {
+      // Cleared synchronously as the chain ends, before the
+      // completer delivers its result. Clearing in a later
+      // microtask (a `then` on the completer) left a window in
+      // which a caller arriving after the final pass had already
+      // finished still joined the dead chain: its rerun request
+      // was recorded against a loop that would never read it, so
+      // the work it asked for silently waited for the periodic
+      // pass. A caller in that window now starts a fresh chain.
+      // The rerun flag clears too, so a request dropped by the
+      // cap (or by a throwing pass) cannot make the next chain
+      // run a phantom follow-up.
+      _chainRunning = false;
+      _inFlight = null;
       _rerunRequested = false;
-      result = await _pass();
-      if (!_rerunRequested) break;
     }
-    return result;
   }
 }
 

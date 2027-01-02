@@ -42,6 +42,14 @@ class BackgroundSyncScheduler {
   static int _expeditedEpoch = 0;
   static int _scheduleSeq = 0;
   static int _newestRegisteredSeq = 0;
+  static int _newestRegisteredEpoch = 0;
+
+  /// [_scheduleSeq] at the most recent [cancelExpedited]: requests
+  /// at or below it are the ones that cancel meant to kill, newer
+  /// ones belong to whoever asked after it. Read by the restore
+  /// loop in [_cancelExpeditedPlatform] when a further cancel
+  /// lands while a restore registration is in flight.
+  static int _lastCancelSeqSnapshot = 0;
 
   /// Last periodic-registration attempt. A platform that refuses
   /// periodic work used to be re-asked on every single enqueue
@@ -60,7 +68,24 @@ class BackgroundSyncScheduler {
     _expeditedEpoch = 0;
     _scheduleSeq = 0;
     _newestRegisteredSeq = 0;
+    _newestRegisteredEpoch = 0;
+    _lastCancelSeqSnapshot = 0;
     _lastPeriodicAttemptAt = null;
+  }
+
+  /// Whether a periodic-registration retry is still throttled.
+  /// A wall clock moved backwards (manual time change, a bad
+  /// network-time correction) makes the elapsed time negative;
+  /// that used to read as "inside the interval" and block the
+  /// retry until the clock caught up with the recorded attempt
+  /// plus the whole interval — hours, for a large step back.
+  /// A negative elapsed time means the record cannot be trusted,
+  /// so the retry is allowed and re-stamps the attempt.
+  @visibleForTesting
+  static bool periodicRetryThrottled(DateTime? lastAttemptAt, DateTime now) {
+    if (lastAttemptAt == null) return false;
+    final elapsed = now.difference(lastAttemptAt);
+    return !elapsed.isNegative && elapsed < _periodicRetryInterval;
   }
 
   /// Registers the periodic pass (15 minutes is Android's floor for
@@ -90,10 +115,8 @@ class BackgroundSyncScheduler {
       // [_lastPeriodicAttemptAt]). Only once WorkManager itself is
       // up: expedited work must never wait on this, and the first
       // attempt after a launch that failed earlier still runs.
-      final lastAttempt = _lastPeriodicAttemptAt;
       final periodicThrottled = _initialized &&
-          lastAttempt != null &&
-          DateTime.now().difference(lastAttempt) < _periodicRetryInterval;
+          periodicRetryThrottled(_lastPeriodicAttemptAt, DateTime.now());
       if (!_periodicRegistered && !periodicThrottled) {
         _lastPeriodicAttemptAt = DateTime.now();
         await Workmanager().registerPeriodicTask(
@@ -146,33 +169,22 @@ class BackgroundSyncScheduler {
         if (epoch != _expeditedEpoch) return;
       }
       try {
-        await Workmanager().registerOneOffTask(
-          expeditedUniqueName,
-          taskName,
-          constraints: Constraints(networkType: NetworkType.connected),
-          // `update` maps to Android's appendOrReplace: a wake-up
-          // asked for while a pass is already running queues one
-          // more pass behind it instead of being dropped by `keep`
-          // (the running pass may have already read the outbox
-          // before this intent queued). A burst still coalesces:
-          // appendOrReplace keeps at most one pending successor.
-          existingWorkPolicy: ExistingWorkPolicy.update,
-          // workmanager 0.9.0+2 has no expedited flag; a one-off task
-          // with a network constraint is the closest the pinned API
-          // offers, and it still runs while the app is closed.
-          backoffPolicy: BackoffPolicy.exponential,
-          backoffPolicyDelay: const Duration(seconds: 30),
-        );
-        if (seq > _newestRegisteredSeq) _newestRegisteredSeq = seq;
+        await _registerOneOffPlatform();
+        if (seq > _newestRegisteredSeq) {
+          _newestRegisteredSeq = seq;
+          _newestRegisteredEpoch = epoch;
+        }
         // The cancel landed while registration itself was in
         // flight, so it found nothing to cancel and this pass
         // landed behind it. Undo it — unless a newer request has
         // registered since (asked for after the cancel, e.g. by
         // the next account), whose pass must not be killed here.
+        // The undo itself goes through the restoring cancel: a
+        // newer request registering while the undo is in flight
+        // would otherwise be killed by it, since both passes
+        // share one unique name.
         if (epoch != _expeditedEpoch && _newestRegisteredSeq == seq) {
-          try {
-            await Workmanager().cancelByUniqueName(expeditedUniqueName);
-          } catch (_) {}
+          await _cancelExpeditedPlatform(seq);
         }
       } catch (_) {}
     }());
@@ -191,11 +203,73 @@ class BackgroundSyncScheduler {
     // epoch and abort (or undo a registration that just landed)
     // instead of registering behind this cancel.
     _expeditedEpoch++;
-    try {
-      await Workmanager().cancelByUniqueName(expeditedUniqueName);
-    } catch (_) {
-      // Scheduling must never trap a sign-out; a stray pass that
-      // survives re-checks the signed-in account before sending.
+    _lastCancelSeqSnapshot = _scheduleSeq;
+    // Scheduling must never trap a sign-out; a stray pass that
+    // survives re-checks the signed-in account before sending.
+    await _cancelExpeditedPlatform(_scheduleSeq);
+  }
+
+  static Future<void> _registerOneOffPlatform() {
+    return Workmanager().registerOneOffTask(
+      expeditedUniqueName,
+      taskName,
+      constraints: Constraints(networkType: NetworkType.connected),
+      // `update` maps to Android's appendOrReplace: a wake-up
+      // asked for while a pass is already running queues one
+      // more pass behind it instead of being dropped by `keep`
+      // (the running pass may have already read the outbox
+      // before this intent queued). A burst still coalesces:
+      // appendOrReplace keeps at most one pending successor.
+      existingWorkPolicy: ExistingWorkPolicy.update,
+      // workmanager 0.9.0+2 has no expedited flag; a one-off task
+      // with a network constraint is the closest the pinned API
+      // offers, and it still runs while the app is closed.
+      backoffPolicy: BackoffPolicy.exponential,
+      backoffPolicyDelay: const Duration(seconds: 30),
+    );
+  }
+
+  /// Platform cancel of the expedited pass, restoring a newer
+  /// request the cancel would otherwise take with it.
+  ///
+  /// The platform call is asynchronous and both accounts' passes
+  /// share one unique name, so ordering is not guaranteed by the
+  /// epoch alone: sign-out's cancel can still be in flight when
+  /// the next account signs in, queues work and registers its
+  /// pass — and then the cancel lands and kills that pass, which
+  /// nobody re-asks for. Requests at or below [seqSnapshot] are
+  /// the ones this cancel meant to kill; if a newer request (in
+  /// the current epoch, so not itself cancelled since) has
+  /// registered by the time the cancel lands, register its pass
+  /// again. A newer request still registering needs no restore:
+  /// it lands after the cancel and stands. If another cancel
+  /// lands while the restore registration is in flight, loop and
+  /// cancel again, restoring only requests asked for after that
+  /// cancel. Bounded: a cancel/restore ping-pong gives up and
+  /// leaves the periodic pass (and the pass's own account
+  /// re-check) as the backstop.
+  static Future<void> _cancelExpeditedPlatform(int seqSnapshot) async {
+    var snapshot = seqSnapshot;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final epochAtCancel = _expeditedEpoch;
+      try {
+        await Workmanager().cancelByUniqueName(expeditedUniqueName);
+      } catch (_) {
+        return;
+      }
+      if (_newestRegisteredSeq <= snapshot ||
+          _newestRegisteredEpoch != _expeditedEpoch) {
+        return;
+      }
+      try {
+        await _registerOneOffPlatform();
+      } catch (_) {
+        return;
+      }
+      if (_expeditedEpoch == epochAtCancel) return;
+      if (_lastCancelSeqSnapshot > snapshot) {
+        snapshot = _lastCancelSeqSnapshot;
+      }
     }
   }
 }

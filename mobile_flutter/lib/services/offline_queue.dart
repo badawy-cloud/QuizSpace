@@ -296,6 +296,13 @@ class OfflineQueue {
   /// immortal poison event blocking the queue.
   static const int maxAttempts = 12;
 
+  /// Largest encoded payload one intent may carry. Real payloads are
+  /// scores, answers and preferences — kilobytes even with long essay
+  /// answers. An unbounded payload (a base64 blob queued by mistake)
+  /// would bloat the preferences file and be re-read and re-written
+  /// on every load, enqueue and outcome, wedging all sync behind it.
+  static const int maxPayloadChars = 1024 * 1024;
+
   final SharedPreferences? _injectedPrefs;
   final Map<String, OfflineEventHandler> _handlers = {};
   List<OfflineEvent>? _events;
@@ -314,14 +321,14 @@ class OfflineQueue {
     return result;
   }
 
-  /// Events whose handler is sending right now, by (owner, id): ids
-  /// are only unique per account (a caller-supplied key can repeat
-  /// across accounts on one phone), so keying by id alone reported
-  /// one account's send as the other's conflict. A dedupe removal
-  /// that meets one of these cannot stop the stale send, so it
-  /// reports the conflict and the caller re-queues the newer intent
-  /// to land after it.
-  final Set<(String, String)> _inFlight = {};
+  /// Events whose handler is sending right now, by (owner, type, id):
+  /// ids are only unique per account and kind (a caller-supplied key
+  /// can repeat across accounts, or across kinds for one account, on
+  /// one phone), so keying by id alone reported one send as another's
+  /// conflict. A dedupe removal that meets one of these cannot stop
+  /// the stale send, so it reports the conflict and the caller
+  /// re-queues the newer intent to land after it.
+  final Set<(String, String, String)> _inFlight = {};
 
   /// Flushes asked for while a pass was already running, by owner,
   /// with whether any of them forced. A single "again" flag used to
@@ -377,9 +384,15 @@ class OfflineQueue {
   /// [pendingCount]. The events themselves stay queued either way.
   void setActiveOwner(String? ownerUid) {
     _hasActiveOwner = true;
-    _activeOwnerUid = (ownerUid == null || ownerUid.isEmpty) ? null : ownerUid;
+    final trimmed = ownerUid?.trim();
+    _activeOwnerUid = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
     final events = _events;
     if (events != null) pendingCount.value = _countPending(events);
+    // The newly signed-in account's waiting events get a retry clock
+    // even if nobody force-flushes on this path; signing out cancels
+    // a timer armed for the previous account instead of letting it
+    // fire a flush that can only bounce off the owner guard.
+    _scheduleRetryTimer();
   }
 
   int _countPending(List<OfflineEvent> events) {
@@ -400,7 +413,34 @@ class OfflineQueue {
   }
 
   void registerHandler(String type, OfflineEventHandler handler) {
-    _handlers[type] = handler;
+    // Enqueue trims the type it stores, so an untrimmed registration
+    // would never match and its events would burn the unknown-type
+    // ceiling despite a handler existing.
+    final trimmed = type.trim();
+    if (trimmed.isEmpty) return;
+    _handlers[trimmed] = handler;
+    // A type claimed after its events were queued (registration
+    // order at startup, a handler installed late) had no retry timer
+    // armed for it — the timer skips handler-less types — so due
+    // events waited for an unrelated reconnect or resume.
+    _scheduleRetryTimer();
+  }
+
+  /// The dedupe key a payload carries, or null when it carries none
+  /// that can name an intent. Only a non-empty string (or an integral
+  /// number, read as its integer form) is a key: stringifying any
+  /// value made a list `['a']` collide with the string `'[a]'`, so
+  /// one intent's enqueue could silently remove another's.
+  static String? _dedupeKeyOf(Map<String, dynamic> payload) {
+    final value = payload['dedupe_key'];
+    if (value is String) return value.isEmpty ? null : value;
+    if (value is num &&
+        value.isFinite &&
+        value.abs() < 9007199254740992 &&
+        value == value.truncate()) {
+      return '${value.toInt()}';
+    }
+    return null;
   }
 
   Future<SharedPreferences> _prefs() async {
@@ -464,6 +504,35 @@ class OfflineQueue {
           droppedRows = true;
         }
       } catch (_) {
+        droppedRows = true;
+      }
+      // A stored queue can hold the same (owner, type, id) twice —
+      // queued by a build before enqueue replaced by id, or a blob
+      // merged by hand. Flushing both sends the intent twice under
+      // one idempotency key; keep the last copy, the newest word.
+      final seen = <(String, String, String)>{};
+      for (var i = events.length - 1; i >= 0; i--) {
+        final event = events[i];
+        if (!seen.add((event.ownerUid, event.type, event.id))) {
+          events.removeAt(i);
+          droppedRows = true;
+        }
+      }
+      // The cap binds on load too, not only on enqueue: a stored
+      // queue past it (an older build, a tampered blob) would
+      // otherwise flush and re-persist unbounded on a phone that
+      // never enqueues again. Least important, then oldest, goes.
+      while (events.length > maxEvents) {
+        var victim = 0;
+        for (var i = 1; i < events.length; i++) {
+          final candidate = events[i];
+          if (candidate.priority > events[victim].priority ||
+              (candidate.priority == events[victim].priority &&
+                  candidate.createdAtMs < events[victim].createdAtMs)) {
+            victim = i;
+          }
+        }
+        events.removeAt(victim);
         droppedRows = true;
       }
       if (droppedRows) {
@@ -570,8 +639,9 @@ class OfflineQueue {
     // not change when the caller later mutates its map.
     final Map<String, dynamic> snapshotPayload;
     try {
-      snapshotPayload =
-          Map<String, dynamic>.from(jsonDecode(jsonEncode(payload)) as Map);
+      final encoded = jsonEncode(payload);
+      if (encoded.length > maxPayloadChars) return null;
+      snapshotPayload = Map<String, dynamic>.from(jsonDecode(encoded) as Map);
     } catch (_) {
       return null;
     }
@@ -593,21 +663,38 @@ class OfflineQueue {
       pendingCount.value = _countPending(events);
     }
 
-    final dedupeKey = (payload['dedupe_key'] ?? '').toString();
-    if (dedupeKey.isNotEmpty) {
+    // A caller that already tried (and may have landed) queues the
+    // retry under the very key the first attempt presented. Queueing
+    // that key again — a double tap, a retry after an ambiguous
+    // save — replaces the waiting row instead of adding a twin that
+    // would send the same intent twice; the replaced row's failure
+    // counters and backoff carry over, so re-queueing cannot reset
+    // a poison event's drop ceiling or its retry clock.
+    final eventId = (id == null || id.trim().isEmpty) ? _newId() : id.trim();
+    OfflineEvent? replaced;
+    events.removeWhere((event) {
+      final same = event.ownerUid == ownerUid &&
+          event.type == type &&
+          event.id == eventId;
+      if (same) replaced = event;
+      return same;
+    });
+    final dedupeKey = _dedupeKeyOf(payload);
+    if (dedupeKey != null) {
       events.removeWhere((event) =>
           event.ownerUid == ownerUid &&
           event.type == type &&
-          (event.payload['dedupe_key'] ?? '').toString() == dedupeKey);
+          _dedupeKeyOf(event.payload) == dedupeKey);
     }
     final event = OfflineEvent(
-      // A caller that already tried (and may have landed) queues the
-      // retry under the very key the first attempt presented.
-      id: (id == null || id.trim().isEmpty) ? _newId() : id.trim(),
+      id: eventId,
       type: type,
       ownerUid: ownerUid,
       payload: payload,
       createdAtMs: DateTime.now().millisecondsSinceEpoch,
+      attempts: replaced?.attempts ?? 0,
+      failures: replaced?.failures ?? 0,
+      nextAttemptAtMs: replaced?.nextAttemptAtMs ?? 0,
     );
     events.add(event);
     while (events.length > maxEvents) {
@@ -628,7 +715,14 @@ class OfflineQueue {
               : candidate.ownerUid != ownerUid &&
                   candidate.priority > event.priority;
           if (!eligible) continue;
-          if (victim < 0 || candidate.priority > events[victim].priority) {
+          // Least important first, oldest among those — by creation
+          // time, not list position: a restored or clamped queue is
+          // not guaranteed chronological, and list order evicted the
+          // newest housekeeping while the oldest survived.
+          if (victim < 0 ||
+              candidate.priority > events[victim].priority ||
+              (candidate.priority == events[victim].priority &&
+                  candidate.createdAtMs < events[victim].createdAtMs)) {
             victim = i;
           }
         }
@@ -652,11 +746,15 @@ class OfflineQueue {
   /// Mints an idempotency key for a send that may need queueing.
   static String newEventId() => _newId();
 
-  Future<List<OfflineEvent>> pendingFor(String ownerUid) =>
-      _serialized(() => QsStorageLock.run(() async {
-            final events = await _load(reload: true);
-            return events.where((event) => event.ownerUid == ownerUid).toList();
-          }));
+  Future<List<OfflineEvent>> pendingFor(String ownerUid) {
+    // Enqueue stores the owner trimmed; every reader trims the same
+    // way or a padded uid reads as a different, empty account.
+    final owner = ownerUid.trim();
+    return _serialized(() => QsStorageLock.run(() async {
+          final events = await _load(reload: true);
+          return events.where((event) => event.ownerUid == owner).toList();
+        }));
+  }
 
   /// Drops a waiting intent that a successful online send just made
   /// stale (the same dedupe key): without this, an old queued
@@ -674,16 +772,18 @@ class OfflineQueue {
   /// changed their mind again) must survive it.
   Future<bool> removeByDedupeKey(String ownerUid, String dedupeKey,
       {int? enqueuedBeforeMs}) async {
-    if (ownerUid.isEmpty || dedupeKey.isEmpty) return false;
+    final owner = ownerUid.trim();
+    if (owner.isEmpty || dedupeKey.isEmpty) return false;
     return _serialized(() => QsStorageLock.run(() async {
           final events = await _load(reload: true);
           bool matches(OfflineEvent event) =>
-              event.ownerUid == ownerUid &&
-              (event.payload['dedupe_key'] ?? '').toString() == dedupeKey &&
+              event.ownerUid == owner &&
+              _dedupeKeyOf(event.payload) == dedupeKey &&
               (enqueuedBeforeMs == null ||
                   event.createdAtMs <= enqueuedBeforeMs);
           final conflict = events.any((event) =>
-              matches(event) && _inFlight.contains((event.ownerUid, event.id)));
+              matches(event) &&
+              _inFlight.contains((event.ownerUid, event.type, event.id)));
           final snapshot = List<OfflineEvent>.of(events);
           events.removeWhere(matches);
           if (events.length != snapshot.length && !await _save()) {
@@ -706,28 +806,34 @@ class OfflineQueue {
   /// because the road itself just changed. Returns how many events
   /// the server judged in this pass.
   Future<int> flush(String ownerUid, {bool force = false}) async {
-    if (ownerUid.isEmpty) return 0;
+    final owner = ownerUid.trim();
+    if (owner.isEmpty) return 0;
     if (_flushing) {
-      _pendingFlushes[ownerUid] = (_pendingFlushes[ownerUid] ?? false) || force;
+      _pendingFlushes[owner] = (_pendingFlushes[owner] ?? false) || force;
       return 0;
     }
     _flushing = true;
     try {
-      final pass = await _flushPass(ownerUid, force: force);
+      final pass = await _flushPass(owner, force: force);
+      var judged = pass.judged;
       // Drain flushes asked for mid-pass, each for its own owner
       // and with its own force, instead of repeating this pass. A
       // same-owner repeat after the breaker tripped is dropped
       // unless it forced (the road changed): the retry timer owns
       // the skipped events now.
-      var trippedOwner = pass.breakerTripped ? ownerUid : null;
+      var trippedOwner = pass.breakerTripped ? owner : null;
       while (_pendingFlushes.isNotEmpty) {
         final next = _pendingFlushes.entries.first;
         _pendingFlushes.remove(next.key);
         if (next.key == trippedOwner && !next.value) continue;
         final drained = await _flushPass(next.key, force: next.value);
+        // A drained repeat for this same owner judged events this
+        // call caused to land; reporting only the first pass read
+        // as "nothing judged" to callers deciding whether to retry.
+        if (next.key == owner) judged += drained.judged;
         if (drained.breakerTripped) trippedOwner = next.key;
       }
-      return pass.judged;
+      return judged;
     } finally {
       _flushing = false;
       _scheduleRetryTimer();
@@ -742,17 +848,26 @@ class OfflineQueue {
     final due = await _serialized(() => QsStorageLock.run(() async {
           final events = await _load(reload: true);
           final nowMs = DateTime.now().millisecondsSinceEpoch;
-          return events
+          // Stored position breaks the final tie: events queued in
+          // the same millisecond (or clamped to the same creation
+          // time on load) must keep queue order — Dart's sort is not
+          // stable, so equal keys could flush a later intent first.
+          final indexed = events
               .where((event) =>
                   event.ownerUid == ownerUid &&
                   (force || event.nextAttemptAtMs <= nowMs))
               .toList()
+              .asMap()
+              .entries
+              .toList()
             ..sort((a, b) {
-              final byPriority = a.priority.compareTo(b.priority);
-              return byPriority != 0
-                  ? byPriority
-                  : a.createdAtMs.compareTo(b.createdAtMs);
+              final byPriority = a.value.priority.compareTo(b.value.priority);
+              if (byPriority != 0) return byPriority;
+              final byCreated =
+                  a.value.createdAtMs.compareTo(b.value.createdAtMs);
+              return byCreated != 0 ? byCreated : a.key.compareTo(b.key);
             });
+          return [for (final entry in indexed) entry.value];
         }));
     for (final event in due) {
       // Signed out or switched account mid-pass: stop here, leaving
@@ -782,7 +897,7 @@ class OfflineQueue {
       // in flight when it was removed.
       if (!await _isStillQueued(event)) continue;
       OfflineFlushOutcome outcome;
-      _inFlight.add((event.ownerUid, event.id));
+      _inFlight.add((event.ownerUid, event.type, event.id));
       try {
         outcome = await handler(event);
       } catch (_) {
@@ -791,7 +906,7 @@ class OfflineQueue {
         // count it so it eventually drops instead of retrying forever.
         outcome = OfflineFlushOutcome.retryLaterCounted;
       } finally {
-        _inFlight.remove((event.ownerUid, event.id));
+        _inFlight.remove((event.ownerUid, event.type, event.id));
       }
       if (await _applyOutcome(event, outcome) &&
           outcome == OfflineFlushOutcome.done) {
@@ -908,6 +1023,11 @@ class OfflineQueue {
     for (final event in events) {
       if (!_handlers.containsKey(event.type)) continue;
       if (!_ownerActive(event.ownerUid)) continue;
+      // Once the app has named the signed-in account, only that
+      // account's events arm the timer: another account's due event
+      // firing a flush under this session can only bounce off the
+      // owner guard, and signed out nothing arms at all.
+      if (_hasActiveOwner && event.ownerUid != _activeOwnerUid) continue;
       if (next == null || event.nextAttemptAtMs < next.nextAttemptAtMs) {
         next = event;
       }

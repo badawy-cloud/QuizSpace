@@ -50,6 +50,14 @@ class ConnectivityService {
 
   Timer? _timer;
   bool _started = false;
+
+  /// True only after an explicit [stop]. Distinct from "never
+  /// started": a fresh service still answers one-shot [checkNow]
+  /// and traffic reports, but a stopped one must stay stopped —
+  /// a queued re-probe or a late traffic report used to resurrect
+  /// a stale online/offline answer (and tick a force-flush) for a
+  /// service nobody was running anymore.
+  bool _stopped = false;
   Future<bool>? _inFlightProbe;
   int _inFlightGeneration = -1;
 
@@ -70,11 +78,13 @@ class ConnectivityService {
   void start() {
     if (_started) return;
     _started = true;
+    _stopped = false;
     unawaited(checkNow());
   }
 
   void stop() {
     _started = false;
+    _stopped = true;
     _trafficConfirmedOnline = false;
     _generation++;
     _timer?.cancel();
@@ -90,6 +100,7 @@ class ConnectivityService {
   /// Probes now and reschedules the next probe from the result. Safe to
   /// call on app resume and after a failed request.
   Future<bool> checkNow() {
+    if (_stopped) return Future<bool>.value(isOnline);
     final inFlight = _inFlightProbe;
     if (inFlight != null) {
       if (_inFlightGeneration == _generation) return inFlight;
@@ -145,6 +156,7 @@ class ConnectivityService {
   /// A real request just failed at the socket: believe it at once, then
   /// let the probe loop find the moment the connection comes back.
   void reportOffline() {
+    if (_stopped) return;
     _generation++;
     _trafficConfirmedOnline = false;
     _set(false);
@@ -154,6 +166,7 @@ class ConnectivityService {
   /// connection is back whatever the last probe said, and the API
   /// road is confirmed open for a force-flush.
   void reportOnline() {
+    if (_stopped) return;
     _generation++;
     final wasConfirmed = _trafficConfirmedOnline;
     _trafficConfirmedOnline = true;
@@ -203,16 +216,30 @@ class ConnectivityService {
   }
 
   static Future<bool> _probeOnce(HttpClient client) async {
-    final request = await client
-        .openUrl('HEAD', Uri.parse('https://quiz-space.live/'))
-        .timeout(const Duration(seconds: 6));
-    final response =
-        await request.close().timeout(const Duration(seconds: 6));
-    // No timeout here used to freeze connectivity for the process
-    // lifetime: a proxy holding the HEAD response open left the
-    // in-flight probe pending forever and every later check
-    // returned that same hung future.
-    await response.drain<void>().timeout(const Duration(seconds: 6));
+    HttpClientRequest? request;
+    try {
+      request = await client
+          .openUrl('HEAD', Uri.parse('https://quiz-space.live/'))
+          .timeout(const Duration(seconds: 6));
+      final response =
+          await request.close().timeout(const Duration(seconds: 6));
+      // No timeout here used to freeze connectivity for the process
+      // lifetime: a proxy holding the HEAD response open left the
+      // in-flight probe pending forever and every later check
+      // returned that same hung future.
+      await response.drain<void>().timeout(const Duration(seconds: 6));
+    } catch (_) {
+      // A timeout alone abandons the request but not its socket:
+      // the pooled client kept a half-open connection a proxy
+      // could hold indefinitely. Abort so the connection dies
+      // with the probe that gave up on it.
+      try {
+        request?.abort();
+      } catch (_) {
+        // Already gone; the original failure is the answer.
+      }
+      rethrow;
+    }
     // Any HTTP answer at all means the road to the server is open;
     // the status is the server's business, not the connection's.
     return true;
