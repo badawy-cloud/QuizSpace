@@ -84,6 +84,93 @@ class CosmoMessage {
   final String? attachmentName;
 }
 
+/// The longest question the Cosmo service accepts, mirrored here so an
+/// over-long paste is refused in the composer — draft and attachments
+/// still in hand — instead of after the composer has been cleared and a
+/// doomed turn (and its retry) has been added to the chat.
+const int cosmoMaxPromptLength = 8000;
+
+bool cosmoPromptTooLong(String prompt) =>
+    prompt.trim().length > cosmoMaxPromptLength;
+
+/// One id per user turn, reused verbatim by «حاول تاني»: minting a fresh
+/// id on retry defeats the server's de-duplication, so a turn that did
+/// reach the server before its reply was lost would be charged twice.
+/// The sequence keeps two turns started in the same millisecond apart.
+String cosmoClientMessageId({required int millis, required int sequence}) =>
+    'app-$millis-$sequence';
+
+/// A stored card's spec as a string-keyed map, or null when the stored
+/// shape is not one. `Map<String, dynamic>.from` on a map with non-string
+/// keys throws, and that throw used to land mid-`addAll` while history was
+/// being drawn, leaving a half-replaced conversation on screen.
+Map<String, dynamic>? cosmoStringKeyedMap(Object? raw) {
+  if (raw is! Map) return null;
+  final result = <String, dynamic>{};
+  for (final entry in raw.entries) {
+    final key = entry.key;
+    if (key is! String) return null;
+    result[key] = entry.value;
+  }
+  return result;
+}
+
+/// The card stored with a turn under [key], if it still parses as one.
+/// Missing or malformed metadata draws nothing, exactly as a lost card
+/// did before — it must never take the whole history read down with it.
+T? cosmoRestoredAction<T extends CosmoAction>(
+    Map<String, dynamic>? metadata, String key) {
+  try {
+    final raw = cosmoStringKeyedMap(metadata?[key]);
+    if (raw == null) return null;
+    final action = parseCosmoAction(raw);
+    return action is T ? action : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// A link the phone may hand to another app, or null. The markdown parser
+/// already limits destinations, but the opener is the last door: only
+/// http/https with a real host and no embedded credentials (a
+/// `https://trusted@evil` label must not open the evil host), plus
+/// mailto/tel with a plain address. Anything else stays unopened.
+String? cosmoSafeExternalLink(String raw) {
+  // A control character anywhere — even trailing, where trim would hide
+  // it — means the address was smuggled, not typed.
+  if (RegExp(r'[\x00-\x1F\x7F]').hasMatch(raw)) return null;
+  final value = raw.trim();
+  if (value.isEmpty || value.length > 4000) return null;
+  if (RegExp(r'[\s\x00-\x1F\x7F]').hasMatch(value)) return null;
+  final uri = Uri.tryParse(value);
+  if (uri == null) return null;
+  switch (uri.scheme) {
+    case 'http':
+    case 'https':
+      if (uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
+      return value;
+    case 'mailto':
+    case 'tel':
+      return uri.path.isEmpty ? null : value;
+    default:
+      return null;
+  }
+}
+
+/// History rows with nothing to draw — blank words and no card — are
+/// dropped instead of standing as empty bubbles. A blank row carrying a
+/// generated file/image/pages card or an attachment name still stands.
+List<CosmoMessage> cosmoDropBlankMessages(List<CosmoMessage> messages) => [
+      for (final message in messages)
+        if (message.text.trim().isNotEmpty ||
+            message.file != null ||
+            message.image != null ||
+            message.questionPages != null ||
+            message.quiz != null ||
+            (message.attachmentName?.trim().isNotEmpty ?? false))
+          message,
+    ];
+
 /// Cosmo chat on the paper sheet: stamped medallion, assistant bubbles on
 /// raised paper, the player's own messages ink-filled (brass in dark),
 /// primary-fill send button. Chrome only — the message engine, markdown
@@ -138,7 +225,8 @@ class CosmoScreen extends StatefulWidget {
 class _CosmoScreenState extends State<CosmoScreen> {
   final _inputController = TextEditingController();
   final _scrollController = ScrollController();
-  late final CosmoAnswerer _ai = widget.answerer ?? MobileAiService();
+  final CosmoAnswerer _fallbackAi = MobileAiService();
+  CosmoAnswerer get _ai => widget.answerer ?? _fallbackAi;
 
   /// The server's id for the conversation on screen, empty until one is known.
   String _conversationId = '';
@@ -193,8 +281,32 @@ class _CosmoScreenState extends State<CosmoScreen> {
 
   /// The turn that failed, kept so «حاول تاني» resends it as it was —
   /// attachments and all — without making the member type it again.
-  ({String prompt, List<CosmoAttachment> attachments, CosmoMessage userMessage})?
-      _failedTurn;
+  ({
+    String prompt,
+    List<CosmoAttachment> attachments,
+    CosmoMessage userMessage,
+    String clientMessageId
+  })? _failedTurn;
+
+  /// Counted up per fresh turn so [cosmoClientMessageId] never repeats,
+  /// even for two turns started inside the same millisecond.
+  int _turnSequence = 0;
+
+  /// Appends to the account run one at a time, in the order they were
+  /// asked for: two turns landing together (a quiz job finishing while
+  /// the member sends the next question) used to both append with no
+  /// conversation id and split one chat across two server rows.
+  Future<void> _persistQueue = Future<void>.value();
+
+  /// The conversation row an append claimed, and the epoch it claimed it
+  /// for, so a queued append for that same conversation can still find
+  /// its row after the member has opened another conversation.
+  int _persistedEpoch = -1;
+  String _persistedConversationId = '';
+
+  /// Quiz jobs already being followed, so the same job cannot land two
+  /// cards (and two saved turns) if its action is somehow delivered twice.
+  final Set<String> _followingQuizJobs = {};
 
   /// Which step the screen is on while it waits. The app knows these three and
   /// nothing more: it sent the question, it is waiting, it is drawing the answer.
@@ -222,6 +334,11 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// Dictation is starting (initialize/locale round-trips): a second mic
   /// tap inside it must not start a second recognizer session.
   bool _dictationStarting = false;
+
+  /// Counted up whenever dictation is stopped for the member (a switch,
+  /// incognito, a send): a recognizer callback already in flight must not
+  /// append its words to whichever conversation is on screen by then.
+  int _dictationGeneration = 0;
   String _interim = '';
 
   /// Read-aloud playback for one answer at a time.
@@ -288,12 +405,17 @@ class _CosmoScreenState extends State<CosmoScreen> {
   void _setIncognito(bool value) {
     if (_sending || _turnStarting || value == _incognito) return;
     _stopReadAloud();
+    _stopDictation();
     final epoch = ++_conversationEpoch;
     setState(() {
       _incognito = value;
       _conversationId = '';
-      // A file picked for the other chat must not ride into this one.
+      // A file picked for the other chat must not ride into this one,
+      // and neither must a draft: words typed under the incognito
+      // promise must not be one send away from the account after the
+      // toggle goes off, nor saved-chat words into the ephemeral one.
       _attachments.clear();
+      _inputController.clear();
       _messages
         ..clear()
         ..add(const CosmoMessage(
@@ -310,14 +432,18 @@ class _CosmoScreenState extends State<CosmoScreen> {
   }
 
   Future<void> _saveModeChoice() async {
+    // Snapshot first: reading the fields after the await let a rapid
+    // second tap rewrite what the first save was about to store.
+    final mode = _mode;
+    final webSearch = _webSearch;
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (_mode == null) {
+      if (mode == null) {
         await prefs.remove('cosmo_mode');
       } else {
-        await prefs.setString('cosmo_mode', _mode!.id);
+        await prefs.setString('cosmo_mode', mode.id);
       }
-      await prefs.setBool('cosmo_web_search', _webSearch);
+      await prefs.setBool('cosmo_web_search', webSearch);
     } catch (_) {
       // The choice still applies to this conversation; it just will not be
       // remembered, and that is not worth an error over the composer.
@@ -326,17 +452,19 @@ class _CosmoScreenState extends State<CosmoScreen> {
 
   /// What was said before, so the screen opens on the conversation the member
   /// left rather than on a fresh welcome bubble.
-  Future<void> _loadHistory({String? conversationId, int? epoch}) async {
-    if (_incognito) return;
+  /// Answers whether the read landed, so a caller does not draw a
+  /// «محادثة فاضية» bubble over a read that actually failed.
+  Future<bool> _loadHistory({String? conversationId, int? epoch}) async {
+    if (_incognito) return false;
     final repository = widget.repository;
-    if (repository == null) return;
+    if (repository == null) return false;
     final readEpoch = epoch ?? _conversationEpoch;
     try {
       final history =
           await repository.loadCosmoHistory(conversationId: conversationId);
       // The member moved to another conversation (or a fresh one) while
       // this read was in flight: what it found belongs to the old screen.
-      if (!mounted || readEpoch != _conversationEpoch) return;
+      if (!mounted || readEpoch != _conversationEpoch) return false;
       // A member who started talking while the read was in flight keeps
       // what they wrote — but the turn still belongs to this conversation.
       // Adopting its id (while no append has claimed another one) keeps the
@@ -345,7 +473,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
         if (_conversationId.isEmpty && history.conversationId.isNotEmpty) {
           _conversationId = history.conversationId;
         }
-        return;
+        return true;
       }
       if (history.messages.isEmpty) {
         // An existing empty conversation is still the one to append to,
@@ -353,7 +481,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
         if (_conversationId.isEmpty && history.conversationId.isNotEmpty) {
           _conversationId = history.conversationId;
         }
-        return;
+        return true;
       }
       // The speaking index is a position in the list being replaced.
       _stopReadAloud();
@@ -361,23 +489,29 @@ class _CosmoScreenState extends State<CosmoScreen> {
         _conversationId = history.conversationId;
         _messages
           ..clear()
-          ..addAll(history.messages.map((message) => CosmoMessage(
+          ..addAll(cosmoDropBlankMessages([
+            for (final message in history.messages)
+              CosmoMessage(
                 fromUser: message.fromUser,
                 text: message.text,
-                file: _restoredAction<CosmoFileAction>(
+                file: cosmoRestoredAction<CosmoFileAction>(
                     message.metadata, 'cosmoFile'),
-                image: _restoredAction<CosmoImageAction>(
+                image: cosmoRestoredAction<CosmoImageAction>(
                     message.metadata, 'cosmoImage'),
-                questionPages: _restoredAction<CosmoQuestionPagesAction>(
-                    message.metadata, 'cosmoQuestionPages'),
-              )));
+                questionPages:
+                    cosmoRestoredAction<CosmoQuestionPagesAction>(
+                        message.metadata, 'cosmoQuestionPages'),
+              ),
+          ]));
       });
       _scrollToEnd();
+      return true;
     } catch (_) {
-      if (!mounted || readEpoch != _conversationEpoch) return;
+      if (!mounted || readEpoch != _conversationEpoch) return false;
       // An empty screen would look like a conversation that was lost. Say that
       // the read failed instead.
       _say('مش قادرين نجيب المحادثة القديمة دلوقتي. اقفل الشاشة وافتحها تاني.');
+      return false;
     }
   }
 
@@ -395,17 +529,6 @@ class _CosmoScreenState extends State<CosmoScreen> {
     return metadata.isEmpty ? null : metadata;
   }
 
-  /// The card the writing client stored with a turn under [key], if any.
-  /// Missing or malformed metadata draws nothing, exactly as a lost card
-  /// did before.
-  T? _restoredAction<T extends CosmoAction>(
-      Map<String, dynamic>? metadata, String key) {
-    final raw = metadata?[key];
-    if (raw is! Map) return null;
-    final action = parseCosmoAction(Map<String, dynamic>.from(raw));
-    return action is T ? action : null;
-  }
-
   /// Writes what was just said where the site keeps it. A failure is said out
   /// loud: the words stay on this screen, and the member is told they did not
   /// reach their account, so nothing looks kept that is not.
@@ -414,34 +537,56 @@ class _CosmoScreenState extends State<CosmoScreen> {
   /// started in, even if the member has since opened another one. Such a
   /// write never adopts the returned id onto the conversation now on screen.
   Future<void> _persist(List<CosmoMessage> turn,
-      {String? conversationId, bool? incognito}) async {
+      {String? conversationId, bool? incognito}) {
     // Incognito keeps nothing: not in the account, not on the device.
-    if (incognito ?? _incognito) return;
+    if (incognito ?? _incognito) return Future<void>.value();
     final repository = widget.repository;
-    if (repository == null || turn.isEmpty) return;
-    try {
-      final saved = await repository.appendCosmoTurn(
-        conversationId: conversationId ?? _conversationId,
-        messages: turn
-            .map((message) => CosmoStoredMessage(
-                fromUser: message.fromUser,
-                text: message.text,
-                metadata: _storedMetadata(message)))
-            .toList(growable: false),
-      );
-      if (!mounted) return;
-      if (conversationId == null && saved.isNotEmpty) {
-        _conversationId = saved;
+    if (repository == null || turn.isEmpty) return Future<void>.value();
+    // Where this turn belongs, captured now. A delayed append that lands
+    // after the member opened another conversation must not adopt its
+    // row onto the conversation now on screen, nor report its failure
+    // over it — the next question would be written into the wrong chat.
+    final epoch = _conversationEpoch;
+    final queued = _persistQueue.then((_) async {
+      // An explicit id is the turn's own row. A null one means «the
+      // conversation this turn started in»: while still there, that is
+      // the screen's current id (an earlier queued append may just have
+      // claimed it); after a switch, it is the row an earlier append for
+      // this same epoch claimed, or a fresh row — never the new chat's.
+      final targetId = conversationId ??
+          (epoch == _conversationEpoch
+              ? _conversationId
+              : (_persistedEpoch == epoch ? _persistedConversationId : ''));
+      try {
+        final saved = await repository.appendCosmoTurn(
+          conversationId: targetId,
+          messages: turn
+              .map((message) => CosmoStoredMessage(
+                  fromUser: message.fromUser,
+                  text: message.text,
+                  metadata: _storedMetadata(message)))
+              .toList(growable: false),
+        );
+        if (saved.isNotEmpty) {
+          _persistedEpoch = epoch;
+          _persistedConversationId = saved;
+          if (mounted &&
+              conversationId == null &&
+              epoch == _conversationEpoch) {
+            _conversationId = saved;
+          }
+        }
+      } catch (_) {
+        if (mounted && conversationId == null && epoch == _conversationEpoch) {
+          _say(
+              'المحادثة مش محفوظة في حسابك دلوقتي. اللي على الشاشة هيفضل زي ما هو.');
+        }
       }
-    } catch (_) {
-      if (!mounted) return;
-      // A delayed write into another conversation failing is not news
-      // about the conversation on screen; only say it where it belongs.
-      if (conversationId == null) {
-        _say(
-            'المحادثة مش محفوظة في حسابك دلوقتي. اللي على الشاشة هيفضل زي ما هو.');
-      }
-    }
+    });
+    // The queue itself never fails: one append's failure is reported
+    // above and must not strand every later turn behind it.
+    _persistQueue = queued.catchError((_) {});
+    return queued;
   }
 
   @override
@@ -484,9 +629,14 @@ class _CosmoScreenState extends State<CosmoScreen> {
       return;
     }
     setState(() => _picking = true);
+    final epoch = _conversationEpoch;
     try {
       final picked = await CosmoAttachments.pick(imagesOnly: imagesOnly);
       if (picked == null || !mounted) return;
+      // The member started another chat (or incognito) while the picker
+      // was up: a file picked for the old conversation must not land in
+      // the new one's composer.
+      if (epoch != _conversationEpoch) return;
       final total =
           _attachments.fold<int>(0, (sum, item) => sum + item.sizeBytes) +
               picked.sizeBytes;
@@ -510,6 +660,16 @@ class _CosmoScreenState extends State<CosmoScreen> {
   void _removeAttachment(int index) {
     if (index < 0 || index >= _attachments.length) return;
     setState(() => _attachments.removeAt(index));
+  }
+
+  /// Ends dictation because the screen is moving on (switch, incognito,
+  /// new chat), and invalidates any recognizer callback still in flight
+  /// so its words cannot append to the next conversation's composer.
+  void _stopDictation() {
+    _dictationGeneration += 1;
+    if (_listening) unawaited(_speech.stop());
+    _listening = false;
+    _interim = '';
   }
 
   Future<void> _toggleDictation() async {
@@ -545,9 +705,10 @@ class _CosmoScreenState extends State<CosmoScreen> {
       return;
     }
     if (_sending) return;
+    final generation = ++_dictationGeneration;
     final available = await _speech.initialize(
       onStatus: (status) {
-        if (!mounted) return;
+        if (!mounted || generation != _dictationGeneration) return;
         if (status == 'done' || status == 'notListening') {
           setState(() {
             _listening = false;
@@ -556,7 +717,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
         }
       },
       onError: (error) {
-        if (!mounted) return;
+        if (!mounted || generation != _dictationGeneration) return;
         setState(() {
           _listening = false;
           _interim = '';
@@ -564,14 +725,22 @@ class _CosmoScreenState extends State<CosmoScreen> {
         _say(_dictationMessage(error.errorMsg));
       },
     );
-    if (!mounted) return;
+    if (!mounted || generation != _dictationGeneration) return;
+    // A send started while the recognizer was warming up: starting to
+    // listen now would run the microphone through the reply.
+    if (_sending || _turnStarting) return;
     if (!available) {
       _say(
           'الإدخال الصوتي مش متاح على الجهاز ده. اتأكد إن إذن المايك مفتوح وجرّب تاني.');
       return;
     }
     final locale = await _dictationLocale();
-    if (!mounted) return;
+    if (!mounted ||
+        generation != _dictationGeneration ||
+        _sending ||
+        _turnStarting) {
+      return;
+    }
     setState(() {
       _listening = true;
       _interim = '';
@@ -586,7 +755,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
         cancelOnError: true,
       ),
       onResult: (result) {
-        if (!mounted) return;
+        if (!mounted || generation != _dictationGeneration) return;
         final words = result.recognizedWords.trim();
         if (result.finalResult) {
           setState(() {
@@ -655,12 +824,26 @@ class _CosmoScreenState extends State<CosmoScreen> {
         _picking) {
       return;
     }
+    if (cosmoPromptTooLong(prompt)) {
+      // Refused here, with the draft and files still in the composer:
+      // the service's own refusal landed only after both were cleared,
+      // and its «حاول تاني» could only resend the same over-long turn.
+      _say('سؤالك طويل زيادة عن الحد المسموح. قصّره أو قسّمه على رسالتين.');
+      return;
+    }
     // Claimed before the first await: stopping the microphone takes a
     // platform round-trip, and a second tap inside it used to send the
     // same question twice, with stop able to cancel only the second copy.
     _turnStarting = true;
     try {
-      if (_listening) await _speech.stop();
+      if (_listening) {
+        // A recognizer that will not stop cleanly must not swallow the
+        // send: the words are already in the composer.
+        _dictationGeneration += 1;
+        try {
+          await _speech.stop();
+        } catch (_) {}
+      }
       if (!mounted) return;
       final sending = List<CosmoAttachment>.of(_attachments);
       final attachmentName = sending.isEmpty
@@ -688,6 +871,10 @@ class _CosmoScreenState extends State<CosmoScreen> {
   Future<void> _retryFailed() async {
     final failed = _failedTurn;
     if (failed == null || _sending || _turnStarting) return;
+    if (cosmoPromptTooLong(failed.prompt)) {
+      _say('سؤالك طويل زيادة عن الحد المسموح. قصّره أو قسّمه على رسالتين.');
+      return;
+    }
     _turnStarting = true;
     try {
       setState(() => _failedTurn = null);
@@ -698,6 +885,9 @@ class _CosmoScreenState extends State<CosmoScreen> {
         // The failed turn already wrote the question to the account; the
         // retry must not write it a second time.
         userAlreadyPersisted: true,
+        // And it travels under the same client id, so a turn that did
+        // reach the server is de-duplicated there, not charged twice.
+        clientMessageId: failed.clientMessageId,
       );
     } finally {
       _turnStarting = false;
@@ -709,7 +899,12 @@ class _CosmoScreenState extends State<CosmoScreen> {
     required List<CosmoAttachment> sending,
     required CosmoMessage userMessage,
     bool userAlreadyPersisted = false,
+    String? clientMessageId,
   }) async {
+    final turnClientMessageId = clientMessageId ??
+        cosmoClientMessageId(
+            millis: DateTime.now().millisecondsSinceEpoch,
+            sequence: ++_turnSequence);
     setState(() {
       _sending = true;
       _listening = false;
@@ -745,13 +940,18 @@ class _CosmoScreenState extends State<CosmoScreen> {
           history: history,
           conversationId:
               _incognito || _conversationId.isEmpty ? null : _conversationId,
-          clientMessageId: 'app-${DateTime.now().millisecondsSinceEpoch}',
+          clientMessageId: turnClientMessageId,
           attachments: sending,
           cancellation: cancellation,
           options: CosmoChatOptions(
               mode: _mode, webSearch: _webSearch, incognito: _incognito),
           onPartial: _onStreamPartial);
       if (!mounted) return;
+      // Stop was tapped and the reply raced in anyway: honour the stop
+      // instead of keeping an answer the member just refused.
+      if (cancellation.isCancelled) {
+        throw const CosmoCancelledException();
+      }
       // An empty reply with nothing attached is a failure, not an answer:
       // keeping it drew a blank bubble and saved an empty turn. The catch
       // below offers «حاول تاني» for it like any other failed turn.
@@ -842,8 +1042,12 @@ class _CosmoScreenState extends State<CosmoScreen> {
       setState(() {
         _streamingText = '';
         _revealedText.value = '';
-        _failedTurn =
-            (prompt: prompt, attachments: sending, userMessage: userMessage);
+        _failedTurn = (
+          prompt: prompt,
+          attachments: sending,
+          userMessage: userMessage,
+          clientMessageId: turnClientMessageId
+        );
         _messages.add(CosmoMessage(
           fromUser: false,
           isError: true,
@@ -1030,15 +1234,23 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _say('المحادثات المحفوظة محتاجة تسجيل الدخول الأول.');
       return;
     }
-    final picked = await showCosmoConversations(
-      context,
-      repository: repository,
-      currentId: _conversationId,
-      onNew: _newConversation,
-      onCurrentDeleted: _resetAfterCurrentDeleted,
-    );
+    final picked = await () async {
+      try {
+        return await showCosmoConversations(
+          context,
+          repository: repository,
+          currentId: _conversationId,
+          onNew: _newConversation,
+          onCurrentDeleted: _resetAfterCurrentDeleted,
+        );
+      } catch (_) {
+        if (mounted) _say('تعذر فتح المحادثات المحفوظة دلوقتي. حاول تاني.');
+        return null;
+      }
+    }();
     if (picked == null || !mounted || picked.id == _conversationId) return;
     _stopReadAloud();
+    _stopDictation();
     final epoch = ++_conversationEpoch;
     setState(() {
       _conversationId = picked.id;
@@ -1049,9 +1261,13 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _failedTurn = null;
       _note = null;
     });
-    await _loadHistory(conversationId: picked.id, epoch: epoch);
+    final loaded =
+        await _loadHistory(conversationId: picked.id, epoch: epoch);
     if (!mounted || epoch != _conversationEpoch) return;
-    if (_messages.isEmpty) {
+    // Only a read that landed may call this conversation empty; a failed
+    // read already said so, and an «empty» bubble over it would claim
+    // the member's words are gone.
+    if (loaded && _messages.isEmpty) {
       setState(() {
         _messages.add(const CosmoMessage(
             fromUser: false,
@@ -1066,6 +1282,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
   void _resetAfterCurrentDeleted() {
     if (!mounted) return;
     _stopReadAloud();
+    _stopDictation();
     _conversationEpoch += 1;
     setState(() {
       _conversationId = '';
@@ -1098,6 +1315,7 @@ class _CosmoScreenState extends State<CosmoScreen> {
   Future<void> _newConversationInner() async {
     final repository = widget.repository;
     _stopReadAloud();
+    _stopDictation();
     final epoch = ++_conversationEpoch;
     setState(() {
       _conversationId = '';
@@ -1140,7 +1358,11 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _say('ذاكرة Cosmo محتاجة تسجيل الدخول الأول.');
       return;
     }
-    await showCosmoMemory(context, repository: repository);
+    try {
+      await showCosmoMemory(context, repository: repository);
+    } catch (_) {
+      if (mounted) _say('تعذر فتح ذاكرة Cosmo دلوقتي. حاول تاني.');
+    }
   }
 
   /// Quiz studio from chat: settings sheet, then generation through the
@@ -1154,6 +1376,17 @@ class _CosmoScreenState extends State<CosmoScreen> {
     final jobId = request.jobId;
     final repository = widget.repository;
     if (jobId.isEmpty || repository == null) return;
+    if (!_followingQuizJobs.add(jobId)) return;
+    try {
+      await _followServerQuizJobInner(request, repository);
+    } finally {
+      _followingQuizJobs.remove(jobId);
+    }
+  }
+
+  Future<void> _followServerQuizJobInner(
+      CosmoQuizAction request, QuizSpaceRepository repository) async {
+    final jobId = request.jobId;
     // Where this job belongs, captured now: it may finish minutes later,
     // after the member opened another conversation. Its card and its saved
     // turn go to this conversation, never to whichever is on screen then.
@@ -1184,7 +1417,13 @@ class _CosmoScreenState extends State<CosmoScreen> {
           });
         }
         if (job.status == 'complete') {
-          finished = job;
+          // «Complete» with no questions is not a quiz to open: it takes
+          // the failure path instead of a card promising 0 questions.
+          if (job.questions.isEmpty) {
+            failed = true;
+          } else {
+            finished = job;
+          }
           break;
         }
         if (job.status == 'failed') {
@@ -1260,12 +1499,21 @@ class _CosmoScreenState extends State<CosmoScreen> {
       {CosmoAttachment? attachment}) async {
     if (_studioBusy || _studioOpening) return;
     _studioOpening = true;
-    final settings = await showCosmoQuizStudio(
-      context,
-      request: request,
-      attachmentName: attachment?.name,
-    );
-    _studioOpening = false;
+    CosmoQuizStudioSettings? settings;
+    try {
+      settings = await showCosmoQuizStudio(
+        context,
+        request: request,
+        attachmentName: attachment?.name,
+      );
+    } catch (_) {
+      if (mounted) _say('تعذر فتح استوديو الاختبار دلوقتي. حاول تاني.');
+      return;
+    } finally {
+      // A sheet that threw used to leave this latched, and the studio
+      // never opened again for the life of the screen.
+      _studioOpening = false;
+    }
     if (settings == null || !mounted) return;
     final repository = widget.repository;
     if (repository == null) {
@@ -1298,7 +1546,8 @@ class _CosmoScreenState extends State<CosmoScreen> {
       _noteIsError = false;
     });
     try {
-      final generator = _ai is MobileAiService ? _ai : MobileAiService();
+      final ai = _ai;
+      final generator = ai is MobileAiService ? ai : MobileAiService();
       final count = settings.amount == 0 ? 10 : settings.amount;
       final result = await generator.generateFromTopic(
         topic: '${settings.topic}\n${settings.focusInstruction}',
@@ -1378,7 +1627,8 @@ class _CosmoScreenState extends State<CosmoScreen> {
       if (mounted) setState(() => _speakingIndex = -1);
       return;
     }
-    final service = _ai is MobileAiService ? _ai : null;
+    final ai = _ai;
+    final service = ai is MobileAiService ? ai : null;
     if (service == null) {
       _say('القراءة الصوتية مش متاحة في النسخة دي.');
       return;
@@ -1387,6 +1637,10 @@ class _CosmoScreenState extends State<CosmoScreen> {
     setState(() => _speakingIndex = index);
     try {
       final bytes = await service.readAloud(text);
+      if (bytes.isEmpty) {
+        throw const MobileSessionException(
+            'تعذر تشغيل القراءة الصوتية دلوقتي.');
+      }
       if (!mounted ||
           generation != _readAloudGeneration ||
           _speakingIndex != index) {
@@ -3306,9 +3560,11 @@ class _CosmoRichTextState extends State<_CosmoRichText> {
 
   Future<void> _openLink(String url) async {
     var opened = false;
+    final safe = cosmoSafeExternalLink(url);
     try {
-      opened =
-          await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      opened = safe != null &&
+          await launchUrl(Uri.parse(safe),
+              mode: LaunchMode.externalApplication);
     } catch (_) {
       opened = false;
     }

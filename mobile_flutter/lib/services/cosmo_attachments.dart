@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
@@ -31,6 +32,7 @@ class CosmoAttachment {
       {'name': name, 'mimeType': mimeType, 'data': data};
 
   String get sizeLabel {
+    if (sizeBytes <= 0) return '0 ك.ب';
     if (sizeBytes >= 1024 * 1024) {
       final mb = sizeBytes / (1024 * 1024);
       return '${mb.toStringAsFixed(mb >= 10 ? 0 : 1)} م.ب';
@@ -101,9 +103,26 @@ abstract final class CosmoAttachments {
   };
 
   static String extensionOf(String name) {
-    final dot = name.lastIndexOf('.');
-    if (dot < 0 || dot == name.length - 1) return '';
-    return name.substring(dot + 1).toLowerCase();
+    // The extension belongs to the basename: a dot in a folder part of a
+    // path («my.files/lecture») is not one, and stray spaces around a
+    // picked name do not change its type.
+    final base = name.trim().split(RegExp(r'[/\\]')).last.trim();
+    final dot = base.lastIndexOf('.');
+    if (dot < 0 || dot == base.length - 1) return '';
+    return base.substring(dot + 1).trim().toLowerCase();
+  }
+
+  /// [text] cut to at most [maxLength] code units without splitting a
+  /// surrogate pair: a lone half of an emoji in a name renders as a
+  /// replacement box and can make the worker's JSON parser refuse it.
+  static String _truncate(String text, int maxLength) {
+    if (text.length <= maxLength) return text;
+    var cut = text.substring(0, maxLength);
+    final last = cut.codeUnitAt(cut.length - 1);
+    if (last >= 0xD800 && last <= 0xDBFF) {
+      cut = cut.substring(0, cut.length - 1);
+    }
+    return cut;
   }
 
   static String mimeFor(String name) =>
@@ -144,14 +163,56 @@ abstract final class CosmoAttachments {
     final base = name
         .split(RegExp(r'[/\\]'))
         .last
-        .replaceAll(RegExp(r'[\x00-\x1F\x7F]'), ' ')
+        // Control characters, the characters no filesystem accepts in a
+        // name, and the bidi override/isolate controls: those last ones
+        // let a name display as a different extension than the one it
+        // carries («invoice\u202Efdp.pdf» reads as a PDF either way, but
+        // the chip must show the real name, in the real order).
+        .replaceAll(
+            RegExp(r'[\x00-\x1F\x7F:*?"<>|\u202A-\u202E\u2066-\u2069\uFEFF]'),
+            ' ')
         .trim();
     final ext = extensionOf(base);
-    if (ext.isEmpty) return base.length > 100 ? base.substring(0, 100) : base;
-    var stem = base.substring(0, base.length - ext.length - 1).trim();
+    if (ext.isEmpty) {
+      return _truncate(base, 100)
+          .replaceAll(RegExp(r'[.\s]+$'), '')
+          .trim();
+    }
+    var stem = base
+        .substring(0, base.length - ext.length - 1)
+        .replaceAll(RegExp(r'[.\s]+$'), '')
+        .trim();
     if (stem.isEmpty || RegExp(r'^\.+$').hasMatch(stem)) stem = 'file';
-    if (stem.length > 90) stem = stem.substring(0, 90).trim();
+    stem = _truncate(stem, 90)
+        .replaceAll(RegExp(r'[.\s]+$'), '')
+        .trim();
+    if (stem.isEmpty) stem = 'file';
     return '$stem.$ext';
+  }
+
+  /// Whether [data] is exactly the padded base64 of [sizeBytes] bytes:
+  /// the right length, padding only where the size puts it, and no
+  /// character outside the alphabet (a data-URL prefix, whitespace from
+  /// a copy-paste, or a truncated payload all fail here, on the phone,
+  /// instead of at the worker after the quota is spent).
+  static bool _isExactBase64(String data, int sizeBytes) {
+    if (data.length != ((sizeBytes + 2) ~/ 3) * 4) return false;
+    final padding = (3 - sizeBytes % 3) % 3;
+    final bodyEnd = data.length - padding;
+    for (var i = 0; i < data.length; i++) {
+      final unit = data.codeUnitAt(i);
+      if (i >= bodyEnd) {
+        if (unit != 0x3D) return false; // '='
+      } else if (!((unit >= 0x41 && unit <= 0x5A) || // A-Z
+          (unit >= 0x61 && unit <= 0x7A) || // a-z
+          (unit >= 0x30 && unit <= 0x39) || // 0-9
+          unit == 0x2B || // +
+          unit == 0x2F)) {
+        // /
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Refuses a whole message's attachments before anything is sent: more
@@ -168,12 +229,15 @@ abstract final class CosmoAttachments {
     var total = 0;
     for (final attachment in attachments) {
       if (!isSupported(attachment.name) ||
+          // The name and type that reach the worker are the sanitised
+          // ones the composer picked; anything else (a path, a bidi
+          // spoof, a mime that disagrees with the extension) did not
+          // come through the picker and is not sent as-is.
+          attachment.name != safeName(attachment.name) ||
+          attachment.mimeType != mimeFor(attachment.name) ||
           attachment.sizeBytes <= 0 ||
           attachment.sizeBytes > maxBytes ||
-          attachment.data.isEmpty ||
-          // Base64 of sizeBytes is at most ceil(n/3)*4 characters; a
-          // longer payload is not the file its size says it is.
-          attachment.data.length > ((attachment.sizeBytes + 2) ~/ 3) * 4) {
+          !_isExactBase64(attachment.data, attachment.sizeBytes)) {
         throw const CosmoAttachmentException(
             'في ملف مرفق غير صالح. شيله وارفعه تاني.');
       }
@@ -189,7 +253,11 @@ abstract final class CosmoAttachments {
   /// The attachment for bytes the app already has, checked against the same
   /// ceiling as a picked file. The picker ends here, and so does the UAT run.
   static CosmoAttachment fromBytes(String name, List<int> bytes) {
-    if (!isSupported(name)) {
+    // Sanitise first, like the picker does: a stored path or a name
+    // with stray spaces is the same file, and only the safe basename
+    // is ever shown or sent.
+    final safe = safeName(name);
+    if (!isSupported(safe)) {
       throw const CosmoAttachmentException(
           'نوع الملف ده مش مدعوم. المدعوم: PDF وWord وExcel '
           'وPowerPoint ونص (txt/md) وصور (jpg/png/webp).');
@@ -203,7 +271,6 @@ abstract final class CosmoAttachments {
           'حجم الملف لازم يكون 10 ميجابايت أو أقل. '
           'اضغطه أو ارفع جزءًا منه.');
     }
-    final safe = safeName(name);
     return CosmoAttachment(
       name: safe,
       mimeType: mimeFor(safe),
@@ -224,6 +291,9 @@ abstract final class CosmoAttachments {
         withData: false,
       );
     } on PlatformException {
+      throw const CosmoAttachmentException(
+          'تعذر فتح اختيار الملفات. حاول تاني.');
+    } on MissingPluginException {
       throw const CosmoAttachmentException(
           'تعذر فتح اختيار الملفات. حاول تاني.');
     }
@@ -251,16 +321,18 @@ abstract final class CosmoAttachments {
         // reported size can be 0 or stale for a content-URI file, and
         // readAsBytes would pull a several-hundred-megabyte file whole
         // into memory before the length check below ever ran.
-        final buffer = <int>[];
+        final buffer = BytesBuilder();
         await for (final chunk in File(picked.path!).openRead()) {
-          buffer.addAll(chunk);
-          if (buffer.length > maxBytes) {
+          // Refuse before copying the chunk in, so the ceiling is a
+          // ceiling on memory held, not only on the file accepted.
+          if (buffer.length + chunk.length > maxBytes) {
             throw const CosmoAttachmentException(
                 'حجم الملف لازم يكون 10 ميجابايت أو أقل. '
                 'اضغطه أو ارفع جزءًا منه.');
           }
+          buffer.add(chunk);
         }
-        bytes = buffer;
+        bytes = buffer.takeBytes();
       } else {
         throw const CosmoAttachmentException(
             'تعذر قراءة الملف. جرّب تختاره تاني.');
@@ -270,21 +342,8 @@ abstract final class CosmoAttachments {
           'تعذر قراءة الملف. جرّب تختاره تاني.');
     }
 
-    if (bytes.isEmpty) {
-      throw const CosmoAttachmentException(
-          'الملف ده فاضي. اختر ملفًا فيه محتوى وجرّب تاني.');
-    }
-    if (bytes.length > maxBytes) {
-      throw const CosmoAttachmentException(
-          'حجم الملف لازم يكون 10 ميجابايت أو أقل. '
-          'اضغطه أو ارفع جزءًا منه.');
-    }
-
-    return CosmoAttachment(
-      name: name,
-      mimeType: mimeFor(name),
-      sizeBytes: bytes.length,
-      data: base64Encode(bytes),
-    );
+    // One door for the empty/oversize refusals and the payload shape,
+    // so a picked file and a stored file are judged identically.
+    return fromBytes(name, bytes);
   }
 }

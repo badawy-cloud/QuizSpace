@@ -81,11 +81,14 @@ class CosmoSseParser {
     _buffer += chunk;
     final lines = _buffer.split('\n');
     _buffer = lines.removeLast();
+    final events = [for (final line in lines) ..._eventsIn(line)];
     if (_buffer.length > maxLineLength) {
+      // The complete lines in this chunk are still events; only the
+      // unterminated remainder is the broken part.
       _buffer = '';
-      return const [CosmoSseEvent(error: true)];
+      events.add(const CosmoSseEvent(error: true));
     }
-    return [for (final line in lines) ..._eventsIn(line)];
+    return events;
   }
 
   List<CosmoSseEvent> finish() {
@@ -113,7 +116,10 @@ class CosmoSseParser {
     }
     if (decoded is! Map) return const [];
     final map = Map<String, dynamic>.from(decoded);
-    if (map.containsKey('error')) return const [CosmoSseEvent(error: true)];
+    final streamError = map['error'];
+    if (streamError != null && streamError != false && streamError != '') {
+      return const [CosmoSseEvent(error: true)];
+    }
     if (map.containsKey('cosmo_action')) {
       final action = parseCosmoAction(map['cosmo_action']);
       return action == null ? const [] : [CosmoSseEvent(action: action)];
@@ -148,6 +154,10 @@ String _deltaText(Object? content) {
         buffer.write(part);
       } else if (part is Map && part['text'] is String) {
         buffer.write(part['text'] as String);
+      } else if (part is Map &&
+          part['text'] is Map &&
+          (part['text'] as Map)['value'] is String) {
+        buffer.write((part['text'] as Map)['value'] as String);
       }
     }
     return buffer.toString();
@@ -284,31 +294,31 @@ CosmoMode detectCosmoMode(String text) {
   final t = text.toLowerCase().trim();
   bool has(String pattern) => RegExp(pattern, caseSensitive: false).hasMatch(t);
   if (has(
-      r'(?:ابحث بعمق|بحث متعمق|تقرير بحثي|دراسة مقارنة|deep research|research report|compare sources|in-depth analysis)')) {
+      r'(?:ابحث بعمق|بحث متعمق|تقرير بحثي|دراسة مقارنة)|\b(?:deep research|research report|compare sources|in-depth analysis)\b')) {
     return CosmoMode.deepResearch;
   }
   if (has(
-      r'(?:ابحث|بحث|على الإنترنت|علي الانترنت|آخر الأخبار|اخر الاخبار|مصادر|search|research|latest news|on the web|find online)')) {
+      r'(?:ابحث|بحث|على الإنترنت|علي الانترنت|آخر الأخبار|اخر الاخبار|مصادر)|\b(?:search|research|latest news|on the web|find online)\b')) {
     return CosmoMode.search;
   }
   if (has(
-      r'(?:حل|احسب|ناتج|معادلة|تكامل|مشتقة|solve|calculate|integral|derivative|equation|formula|compute|\d+\s*[+\-×÷*/^]\s*\d+)')) {
+      r'(?:حل|احسب|ناتج|معادلة|تكامل|مشتقة)|\b(?:solve|calculate|integral|derivative|equation|formula|compute)\b|\d+\s*[+\-×÷*/^]\s*\d+')) {
     return CosmoMode.problemSolving;
   }
   if (has(
-      r'(?:اشرحلي|اشرح لي|علمني|فهمني|بسطلي|explain|teach me|help me understand|simplify|break down|tutor)')) {
+      r'(?:اشرحلي|اشرح لي|علمني|فهمني|بسطلي)|\b(?:explain|teach me|help me understand|simplify|break down|tutor)\b')) {
     return CosmoMode.study;
   }
   if (has(
-      r'(?:حلل أدائي|حلل درجاتي|نقاط ضعفي|تقدمي|analyze my|my performance|my scores|my progress|weak points|strengths)')) {
+      r'(?:حلل أدائي|حلل درجاتي|نقاط ضعفي|تقدمي)|\b(?:analyze my|my performance|my scores|my progress|weak points|strengths)\b')) {
     return CosmoMode.analysis;
   }
   if (has(
-      r'(?:لخص|ملخص|بطاقات|فلاش كارد|خطة مراجعة|خطة دراسية|summarize|summary|flashcard|study plan|review plan)')) {
+      r'(?:لخص|ملخص|بطاقات|فلاش كارد|خطة مراجعة|خطة دراسية)|\b(?:summarize|summary|flashcard|study plan|review plan)\b')) {
     return CosmoMode.creation;
   }
   if (t.length > 40 &&
-      has(r"(?:فكر|حلل|قارن|ناقش|لماذا|كيف يمكن|ما الفرق|think|analyze|compare|discuss|why|how can|what.s the difference|pros and cons|evaluate)")) {
+      has(r"(?:فكر|حلل|قارن|ناقش|لماذا|كيف يمكن|ما الفرق)|\b(?:think|analyze|compare|discuss|why|how can|what.s the difference|pros and cons|evaluate)\b")) {
     return CosmoMode.thinking;
   }
   return CosmoMode.instant;
@@ -338,7 +348,7 @@ class CosmoChatOptions {
         effective == CosmoMode.search ||
         effective == CosmoMode.deepResearch ||
         RegExp(
-          r'(?:ابحث|بحث|على الإنترنت|علي الانترنت|آخر الأخبار|اخر الاخبار|مصادر|search|research|latest news|on the web)',
+          r'(?:ابحث|بحث|على الإنترنت|علي الانترنت|آخر الأخبار|اخر الاخبار|مصادر)|\b(?:search|research|latest news|on the web)\b',
           caseSensitive: false,
         ).hasMatch(prompt);
   }
@@ -346,6 +356,8 @@ class CosmoChatOptions {
 
 class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
   static const workerUrl = String.fromEnvironment('AI_WORKER_URL');
+
+  static int _turnCounter = 0;
 
   /// The account a request belongs to, captured before any await. A turn
   /// can run for minutes (search, then the gateway), and the account can
@@ -405,7 +417,10 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
     if (base == null ||
         base.scheme != 'https' ||
         base.host.isEmpty ||
-        base.userInfo.isNotEmpty) {
+        base.userInfo.isNotEmpty ||
+        base.hasQuery ||
+        base.hasFragment ||
+        RegExp(r'\s').hasMatch(workerUrl.trim())) {
       throw const MobileSessionException(
           'خدمة الذكاء الاصطناعي غير مضبوطة في نسخة التطبيق الحالية.');
     }
@@ -441,6 +456,10 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
   @override
   Future<StudyExplainRequestResult> explainStudyMaterial(
       String materialId) async {
+    if (materialId.trim().isEmpty) {
+      throw const MobileSessionException(
+          'تعذر بدء الشرح دلوقتي. جرّب تاني بعد شوية.');
+    }
     final body = await _postJson(
       '/api/ai/study-explain',
       {'material_id': materialId.trim()},
@@ -455,6 +474,10 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
   @override
   Future<StudyExplainRequestResult> retryStudyExplanation(
       String explanationId) async {
+    if (explanationId.trim().isEmpty) {
+      throw const MobileSessionException(
+          'تعذر إعادة الشرح دلوقتي. جرّب تاني بعد شوية.');
+    }
     final body = await _postJson(
       '/api/ai/study-explain/retry',
       {'explanation_id': explanationId.trim()},
@@ -468,14 +491,14 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
   StudyExplainRequestResult _studyExplainResult(Map<String, dynamic> body) {
     final result = StudyExplainRequestResult.fromMap(body);
     if (body['ok'] != true || result.explanationId.isEmpty) {
-      final error = (body['error'] ?? '').toString().trim();
+      final error = _scalarText(body['error']).trim();
       throw MobileSessionException(
         RegExp(r'[\u0600-\u06FF]').hasMatch(error)
             ? error
             : 'تعذر بدء الشرح دلوقتي. جرّب تاني بعد شوية.',
-        code: (body['code'] ?? '').toString().trim().isEmpty
+        code: _scalarText(body['code']).trim().isEmpty
             ? null
-            : (body['code'] ?? '').toString().trim(),
+            : _scalarText(body['code']).trim(),
       );
     }
     return result;
@@ -533,6 +556,12 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
       cancellation: cancellation,
       options: options,
     );
+    // One turn, one key: if the stream dies ambiguously after the server
+    // already started (and charged) the job, the fallback re-ask must be
+    // recognisable as the same turn, not a second paid one.
+    final turnId = (clientMessageId == null || clientMessageId.trim().isEmpty)
+        ? 'app-${DateTime.now().microsecondsSinceEpoch}-${_turnCounter++}'
+        : clientMessageId.trim();
     if (attachments.isNotEmpty) {
       final reply = await _postCosmoChat(
         token: prepared.token,
@@ -542,7 +571,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         attachments: attachments,
         mode: prepared.mode,
         conversationId: conversationId,
-        clientMessageId: clientMessageId,
+        clientMessageId: turnId,
         incognito: options.incognito,
         cancellation: cancellation,
       );
@@ -557,7 +586,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         history: history,
         mode: prepared.mode,
         conversationId: conversationId,
-        clientMessageId: clientMessageId,
+        clientMessageId: turnId,
         incognito: options.incognito,
         cancellation: cancellation,
         onPartial: onPartial,
@@ -574,7 +603,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         attachments: attachments,
         mode: prepared.mode,
         conversationId: conversationId,
-        clientMessageId: clientMessageId,
+        clientMessageId: turnId,
         incognito: options.incognito,
         cancellation: cancellation,
       );
@@ -733,12 +762,15 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
       _ensureSameOwner(ownerUid);
       final text =
           body['text'] is String ? (body['text'] as String).trim() : '';
-      if (text.isEmpty) {
+      final action = parseCosmoAction(body['cosmo_action']);
+      // A card with no words (a generated image/file) is still the reply
+      // the member already paid for; throwing here made them re-ask and
+      // mint a second job.
+      if (text.isEmpty && action == null) {
         throw const MobileSessionException(
             'Cosmo رجّع ردًا فارغًا. حاول مرة أخرى.');
       }
-      return CosmoReply(
-          text: text, action: parseCosmoAction(body['cosmo_action']));
+      return CosmoReply(text: text, action: action);
     } on MobileSessionException {
       if (cancellation?.isCancelled == true) {
         throw const CosmoCancelledException();
@@ -825,14 +857,15 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
       final response =
           await request.close().timeout(const Duration(seconds: 30));
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        final raw =
-            await _readBodyCapped(response).timeout(const Duration(seconds: 8));
         var refusal = <String, dynamic>{};
         try {
+          final raw = await _readBodyCapped(response)
+              .timeout(const Duration(seconds: 8));
           final decoded = raw.trim().isEmpty ? null : jsonDecode(raw);
           if (decoded is Map) refusal = Map<String, dynamic>.from(decoded);
         } on FormatException {
-          // A non-JSON refusal still maps by status below.
+          // A non-JSON refusal still maps by status below. Letting this
+          // escape turned a quota/plan refusal into a fallback re-ask.
         }
         // The web falls back to the regular route on a server-side failure;
         // a client-side refusal (quota, plan, session) is said in Arabic.
@@ -864,7 +897,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
             // the stream is cut and what arrived is the reply, rather
             // than growing until the phone kills the app.
             if (fullText.length > 200000) {
-              fullText = fullText.substring(0, 200000);
+              fullText = _clip(fullText, 200000);
               onPartial(fullText);
               if (!done.isCompleted) done.complete();
               return;
@@ -920,6 +953,9 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
       if (cancellation?.isCancelled == true) {
         throw const CosmoCancelledException();
       }
+      if (fullText.trim().isEmpty && action != null) {
+        return CosmoReply(text: '', action: action);
+      }
       if (fullText.trim().isEmpty) {
         // Our own deadline ran out on a silent connection: re-asking the
         // same expensive question only doubles the wait, so the turn ends
@@ -950,7 +986,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
       _ensureSameOwner(ownerUid);
       // Words already on screen are the reply, even if the connection died
       // behind them; with no words yet, the regular route gets its chance.
-      if (fullText.trim().isNotEmpty) {
+      if (fullText.trim().isNotEmpty || action != null) {
         return CosmoReply(text: fullText.trim(), action: action);
       }
       throw const _CosmoStreamFallback();
@@ -1094,7 +1130,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
     CosmoCancellation? cancellation,
   }) async {
     try {
-      final query = prompt.length > 500 ? prompt.substring(0, 500) : prompt;
+      final query = _clip(prompt, 500);
       final body = await _postJsonWithToken(
         '/api/ai/search',
         {'query': query},
@@ -1105,26 +1141,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         failureMessage: 'تعذر البحث على الويب الآن.',
         cancellation: cancellation,
       );
-      final results = body['results'];
-      final lines = <String>[];
-      if (results is List) {
-        // Bounded like the web's fold: a search answer with hundreds of
-        // results or book-length snippets must not blow the prompt (and
-        // the member's quota) past what the question asked for.
-        for (var i = 0; i < results.length && lines.length < 8; i++) {
-          final result = results[i];
-          if (result is! Map) continue;
-          String field(String key, int cap) {
-            final value = result[key];
-            if (value is! String) return '';
-            final clean = value.trim();
-            return clean.length > cap ? clean.substring(0, cap) : clean;
-          }
-
-          lines.add(
-              '[${lines.length + 1}] ${field('title', 200)}\nURL: ${field('url', 500)}\n${field('snippet', 800)}');
-        }
-      }
+      final lines = cosmoSearchSourceLines(body['results']);
       final sourceContext = lines.join('\n\n');
       return '$prompt\n\nاستخدم نتائج البحث الحديثة التالية فقط عند الحاجة. اذكر المصادر بروابطها، وميّز بوضوح بين ما وجدته في المصادر وما هو استنتاج.\n\n${sourceContext.isEmpty ? 'لم تُرجع أداة البحث نتائج.' : sourceContext}';
     } on CosmoCancelledException {
@@ -1222,6 +1239,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         if (description.isEmpty) description = batch.description;
         var added = 0;
         for (final question in batch.questions) {
+          if (questions.length >= total) break;
           final key = question.text.trim().toLowerCase();
           if (key.isEmpty || !seen.add(key)) continue;
           questions.add(question);
@@ -1304,9 +1322,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
     );
     final rawSuggested =
         body['title'] is String ? (body['title'] as String).trim() : '';
-    final suggested = rawSuggested.length > 200
-        ? rawSuggested.substring(0, 200)
-        : rawSuggested;
+    final suggested = _clip(rawSuggested, 200);
     return suggested.isEmpty ? title.trim() : suggested;
   }
 
@@ -1315,6 +1331,7 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
   /// design: the worker's sweep classifies anything this misses, so a
   /// failure is swallowed and never shown to the creator.
   Future<void> requestQuizClassification(String quizId) async {
+    if (quizId.trim().isEmpty) return;
     try {
       await _postJson(
         '/api/ai/classify-quiz',
@@ -1342,6 +1359,11 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
   /// answer. A transport or HTTP failure throws, and the card keeps
   /// asking until its tries run out, exactly as the web card does.
   Future<CosmoImageJobResult> pollCosmoImageJob(CosmoImageAction image) async {
+    if (image.jobId.trim().isEmpty ||
+        image.keyIndex < 0 ||
+        image.keyIndex > 999) {
+      throw const MobileSessionException('تعذر متابعة توليد الصورة دلوقتي.');
+    }
     AppIntegrityGuard.ensureGenuine();
     if (workerUrl.trim().isEmpty) {
       throw const MobileSessionException(
@@ -1475,8 +1497,8 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
       title: result.title,
       description: result.description,
       questions: result.questions,
-      requestedCount: count,
-      partial: result.questions.length < count,
+      requestedCount: count.clamp(1, 100),
+      partial: result.questions.length < count.clamp(1, 100),
     );
   }
 
@@ -1544,6 +1566,25 @@ class MobileAiService implements CosmoAnswerer, QuizAiGenerator {
         ));
       }
       if (bytes.isEmpty) throw MobileSessionException(failureMessage);
+      final contentType =
+          response.headers.contentType?.mimeType.toLowerCase() ?? '';
+      if (contentType.contains('json') ||
+          contentType.contains('html') ||
+          contentType.startsWith('text/')) {
+        // A refusal dressed as a 200: handing it to the player as audio
+        // failed cryptically instead of saying the real reason.
+        Map<String, dynamic> errorBody = const {};
+        try {
+          final decoded = jsonDecode(utf8.decode(bytes));
+          if (decoded is Map) errorBody = Map<String, dynamic>.from(decoded);
+        } catch (_) {}
+        throw MobileSessionException(workerErrorMessage(
+          status: response.statusCode,
+          body: errorBody,
+          paidMessage: paidMessage,
+          failureMessage: failureMessage,
+        ));
+      }
       _ensureSameOwner(ownerUid);
       return bytes;
     } on MobileSessionException {
@@ -1722,7 +1763,7 @@ class CosmoFileAction extends CosmoAction {
   }
 
   bool get linkLive =>
-      linkUrl != null &&
+      _safeHttpsUrl(linkUrl) != null &&
       (linkExpiresAt == null || linkExpiresAt!.isAfter(DateTime.now()));
 
   /// Text the phone can save itself when there is no live server link:
@@ -1749,7 +1790,7 @@ class CosmoFileAction extends CosmoAction {
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim()
         .replaceAll(RegExp(r'\.+\s*$'), '');
-    if (base.length > 80) base = base.substring(0, 80).trim();
+    if (base.length > 80) base = _clip(base, 80).trim();
     final stem = base.isEmpty ? 'cosmo-file' : base;
     // The format comes from the server and lands in a filename: only a
     // plain extension may ride there, never a path segment.
@@ -1824,12 +1865,12 @@ class CosmoImageAction extends CosmoAction {
   final String? url;
 
   bool get linkLive =>
-      linkUrl != null &&
+      _safeHttpsUrl(linkUrl) != null &&
       (linkExpiresAt == null || linkExpiresAt!.isAfter(DateTime.now()));
 
   /// The finished picture's address when it is already known and still
   /// good; null while the job still has to be asked.
-  String? get readyUrl => linkLive ? linkUrl : url;
+  String? get readyUrl => linkLive ? linkUrl : _safeHttpsUrl(url);
 
   /// The card as the server keeps it, in the shape the site writes into
   /// `metadata.cosmoImage`. The site's reader keeps only jobId, keyIndex,
@@ -1847,7 +1888,7 @@ class CosmoImageAction extends CosmoAction {
             'expiresAt': linkExpiresAt!.toUtc().toIso8601String(),
             if (linkPath != null && linkPath!.isNotEmpty) 'path': linkPath,
           },
-        if (url != null) 'url': url,
+        if (_safeHttpsUrl(url) != null) 'url': url,
       };
 }
 
@@ -1876,7 +1917,8 @@ class CosmoImageJobResult {
   /// The finished picture's address, the stored original when there is one.
   String? get imageUrl => linkUrl ?? url;
 
-  static CosmoImageJobResult fromJson(Map<String, dynamic> body) {
+  static CosmoImageJobResult fromJson(Map<String, dynamic> body,
+      {DateTime? now}) {
     String? linkUrl;
     String? linkPath;
     DateTime? linkExpiresAt;
@@ -1885,26 +1927,33 @@ class CosmoImageJobResult {
       final candidate = _safeHttpsUrl(link['url']);
       if (candidate != null) {
         linkUrl = candidate;
-        final path = (link['path'] ?? '').toString().trim();
+        final path = _scalarText(link['path']).trim();
         if (path.isNotEmpty) linkPath = _clip(path, 500);
-        linkExpiresAt = DateTime.tryParse((link['expiresAt'] ?? '').toString());
+        linkExpiresAt = DateTime.tryParse(_scalarText(link['expiresAt']));
       }
     }
     final url = _safeHttpsUrl(body['url']);
-    final named = (body['status'] ?? '').toString();
+    // An expired stored link draws a broken square; with no direct
+    // address beside it the job is asked again for a fresh link.
+    final linkUsable = linkUrl != null &&
+        (linkExpiresAt == null ||
+            linkExpiresAt.isAfter(now ?? DateTime.now()));
+    final named = _scalarText(body['status']).trim().toLowerCase();
     final status = switch (named) {
       // A success with no address is not a success the card can draw; the
       // web card keeps asking in that case, and so does this one.
-      'succeeded' when linkUrl != null || url != null =>
+      'succeeded' || 'success' || 'completed' || 'done'
+          when linkUsable || url != null =>
         CosmoImageJobStatus.succeeded,
-      'failed' => CosmoImageJobStatus.failed,
-      'blocked' => CosmoImageJobStatus.blocked,
+      'failed' || 'error' || 'cancelled' || 'canceled' =>
+        CosmoImageJobStatus.failed,
+      'blocked' || 'rejected' => CosmoImageJobStatus.blocked,
       _ => CosmoImageJobStatus.processing,
     };
     return CosmoImageJobResult(
       status: status,
       url: url,
-      linkUrl: linkUrl,
+      linkUrl: linkUsable ? linkUrl : null,
       linkPath: linkPath,
       linkExpiresAt: linkExpiresAt,
       // A server error string is never shown with a URL or token in it.
@@ -2028,13 +2077,13 @@ class CosmoChartSpec {
   static CosmoChartSpec? fromJson(dynamic raw) {
     if (raw is! Map) return null;
     final map = Map<String, dynamic>.from(raw);
-    final kind = (map['kind'] ?? '').toString();
+    final kind = _scalarText(map['kind']).trim().toLowerCase();
     if (kind != 'bar' && kind != 'line' && kind != 'pie') return null;
     final rawLabels = map['labels'];
     final labels = rawLabels is List
         ? rawLabels
             .take(24)
-            .map((item) => _clip(item.toString().trim(), 80))
+            .map((item) => _clip(_scalarText(item).trim(), 80))
             .toList()
         : const <String>[];
     final rawSeries = map['series'];
@@ -2056,7 +2105,7 @@ class CosmoChartSpec {
             : const <double>[];
         if (values.isEmpty) continue;
         series.add((
-          name: _clip((row['name'] ?? '').toString().trim(), 80),
+          name: _clip(_scalarText(row['name']).trim(), 80),
           values: values,
         ));
       }
@@ -2066,7 +2115,7 @@ class CosmoChartSpec {
       kind: kind,
       labels: labels.take(24).toList(growable: false),
       series: series.take(4).toList(growable: false),
-      unit: _clip((map['unit'] ?? '').toString().trim(), 40),
+      unit: _clip(_scalarText(map['unit']).trim(), 40),
     );
   }
 }
@@ -2076,13 +2125,13 @@ class CosmoChartSpec {
 CosmoAction? parseCosmoAction(dynamic raw) {
   if (raw is! Map) return null;
   final map = Map<String, dynamic>.from(raw);
-  switch ((map['type'] ?? '').toString()) {
+  switch (_scalarText(map['type']).trim()) {
     case 'file':
-      final format = (map['format'] ?? '').toString();
+      final format = _scalarText(map['format']).trim().toLowerCase();
       if (!const {'txt', 'md', 'pdf', 'csv', 'docx', 'xlsx'}.contains(format)) {
         return null;
       }
-      final title = (map['title'] ?? '').toString().trim();
+      final title = _scalarText(map['title']).trim();
       if (title.isEmpty) return null;
       String? linkUrl;
       String? linkPath;
@@ -2090,15 +2139,15 @@ CosmoAction? parseCosmoAction(dynamic raw) {
       final link = map['link'];
       if (link is Map) {
         final url = _safeHttpsUrl(link['url']);
-        final expires = DateTime.tryParse((link['expiresAt'] ?? '').toString());
+        final expires = DateTime.tryParse(_scalarText(link['expiresAt']));
         if (url != null && expires != null) {
           linkUrl = url;
           linkExpiresAt = expires;
-          final path = (link['path'] ?? '').toString().trim();
+          final path = _scalarText(link['path']).trim();
           if (path.isNotEmpty) linkPath = _clip(path, 500);
         }
       }
-      final content = (map['content'] ?? '').toString();
+      final content = map['content'] is String ? map['content'] as String : '';
       final hasText = content.isNotEmpty && content.length <= 40000;
       final chart = CosmoChartSpec.fromJson(map['chart']);
       if (format == 'docx' || format == 'xlsx') {
@@ -2106,7 +2155,7 @@ CosmoAction? parseCosmoAction(dynamic raw) {
         if (linkUrl == null) return null;
         return CosmoFileAction(
           format: format,
-          title: title.length > 120 ? title.substring(0, 120) : title,
+          title: _clip(title, 120),
           content: hasText ? content : '',
           linkUrl: linkUrl,
           linkPath: linkPath,
@@ -2117,7 +2166,7 @@ CosmoAction? parseCosmoAction(dynamic raw) {
       if (!hasText && linkUrl == null && chart == null) return null;
       return CosmoFileAction(
         format: format,
-        title: title.length > 120 ? title.substring(0, 120) : title,
+        title: _clip(title, 120),
         content: hasText ? content : '',
         linkUrl: linkUrl,
         linkPath: linkPath,
@@ -2125,30 +2174,34 @@ CosmoAction? parseCosmoAction(dynamic raw) {
         chart: chart,
       );
     case 'generate_quiz':
-      final topic = (map['topic'] ?? '').toString().trim();
+      final topic = _scalarText(map['topic']).trim();
       if (topic.isEmpty) return null;
-      final amount = map['amount'] is num ? (map['amount'] as num).round() : 0;
+      final amount = _wholeNumber(map['amount']) ?? 0;
       return CosmoQuizAction(
         topic: _clip(topic, 500),
         amount: amount < 0 ? 0 : (amount > 100 ? 100 : amount),
-        difficulty: _clip((map['difficulty'] ?? 'متوسط').toString().trim(), 40),
-        mode: (map['mode'] ?? '').toString() == 'extract'
+        difficulty: _clip(
+            _scalarText(map['difficulty']).trim().isEmpty
+                ? 'متوسط'
+                : _scalarText(map['difficulty']).trim(),
+            40),
+        mode: _scalarText(map['mode']).trim() == 'extract'
             ? 'extract'
             : 'generate',
-        jobId: _clip((map['jobId'] ?? '').toString().trim(), 120),
+        jobId: _clip(_scalarText(map['jobId']).trim(), 120),
       );
     case 'navigate':
-      final page = (map['page'] ?? '').toString().trim();
+      final page = _scalarText(map['page']).trim();
       return page.isEmpty || page.length > 100
           ? null
           : CosmoNavigateAction(kind: 'navigate', value: page);
     case 'quiz':
-      final id = (map['id'] ?? '').toString().trim();
+      final id = _scalarText(map['id']).trim();
       return id.isEmpty || id.length > 200
           ? null
           : CosmoNavigateAction(kind: 'quiz', value: id);
     case 'whiteboard':
-      final topic = (map['topic'] ?? '').toString().trim();
+      final topic = _scalarText(map['topic']).trim();
       return topic.isEmpty
           ? null
           : CosmoNavigateAction(kind: 'whiteboard', value: _clip(topic, 300));
@@ -2156,13 +2209,11 @@ CosmoAction? parseCosmoAction(dynamic raw) {
       // The site's readCosmoImage checks: a job id and a whole key index,
       // or the card is not drawn at all. A finished link/url is kept when
       // it is already there, so a restored card need not poll again.
-      final jobId = (map['jobId'] ?? '').toString().trim();
-      final keyIndex = map['keyIndex'];
-      if (jobId.isEmpty ||
-          keyIndex is! num ||
-          keyIndex % 1 != 0 ||
-          keyIndex < 0 ||
-          keyIndex > 999) {
+      final jobId = _scalarText(map['jobId']).trim();
+      // A numeric-string key index ("2") is the same job; dropping the
+      // card for it lost a picture already generating (and paid for).
+      final keyIndex = _wholeNumber(map['keyIndex']);
+      if (jobId.isEmpty || keyIndex == null || keyIndex < 0 || keyIndex > 999) {
         return null;
       }
       String? linkUrl;
@@ -2171,19 +2222,19 @@ CosmoAction? parseCosmoAction(dynamic raw) {
       final link = map['link'];
       if (link is Map) {
         final candidate = _safeHttpsUrl(link['url']);
-        final expires = DateTime.tryParse((link['expiresAt'] ?? '').toString());
+        final expires = DateTime.tryParse(_scalarText(link['expiresAt']));
         if (candidate != null && expires != null) {
           linkUrl = candidate;
           linkExpiresAt = expires;
-          final path = (link['path'] ?? '').toString().trim();
+          final path = _scalarText(link['path']).trim();
           if (path.isNotEmpty) linkPath = _clip(path, 500);
         }
       }
       return CosmoImageAction(
         jobId: _clip(jobId, 120),
-        keyIndex: keyIndex.round(),
-        prompt: _clip((map['prompt'] ?? '').toString(), 1000),
-        caption: _clip((map['caption'] ?? '').toString(), 120),
+        keyIndex: keyIndex,
+        prompt: _clip(_scalarText(map['prompt']), 1000),
+        caption: _clip(_scalarText(map['caption']), 120),
         linkUrl: linkUrl,
         linkPath: linkPath,
         linkExpiresAt: linkExpiresAt,
@@ -2204,11 +2255,11 @@ CosmoAction? parseCosmoAction(dynamic raw) {
         final options = rawOptions is List
             ? rawOptions
                 .take(6)
-                .map((option) => _clip(option.toString(), 500))
+                .map((option) => _clip(_scalarText(option), 500))
                 .where((option) => option.trim().isNotEmpty)
                 .toList(growable: false)
             : const <String>[];
-        final answer = (row['answer'] ?? '').toString().trim();
+        final answer = _scalarText(row['answer']).trim();
         questions.add(
           CosmoQuestionPageQuestion(
             text: _clip(text, 1000),
@@ -2218,7 +2269,7 @@ CosmoAction? parseCosmoAction(dynamic raw) {
         );
       }
       if (questions.isEmpty) return null;
-      final title = (map['title'] ?? '').toString().trim();
+      final title = _scalarText(map['title']).trim();
       return CosmoQuestionPagesAction(
         title: _clip(title.isEmpty ? 'أسئلة' : title, 120),
         questions: questions,
@@ -2230,9 +2281,38 @@ CosmoAction? parseCosmoAction(dynamic raw) {
 }
 
 /// [text] held to [limit] characters, the clips the site's readers apply
-/// to a stored card before they draw it again.
-String _clip(String text, int limit) =>
-    text.length > limit ? text.substring(0, limit) : text;
+/// to a stored card before they draw it again. Never splits a surrogate
+/// pair: half an emoji is not a character the bubble or encoder wants.
+String _clip(String text, int limit) {
+  if (text.length <= limit) return text;
+  var end = limit;
+  final unit = text.codeUnitAt(end - 1);
+  if (unit >= 0xD800 && unit <= 0xDBFF) end -= 1;
+  return text.substring(0, end);
+}
+
+/// Only a plain scalar is words. A nested map/list reaching a title, a job
+/// id or an error through `toString()` put its Dart literal on screen (or
+/// sent it back to the worker as an id).
+String _scalarText(Object? raw) => switch (raw) {
+      String value => value,
+      num value when value.isFinite => '$value',
+      _ => '',
+    };
+
+/// A whole number the server may send as a number or a numeric string
+/// ("20"), or null. NaN/Infinity read as null instead of throwing in
+/// `round()` and losing a reply the member already paid for.
+int? _wholeNumber(Object? raw) {
+  final value = switch (raw) {
+    num number => number.toDouble(),
+    String text => double.tryParse(text.trim()),
+    _ => null,
+  };
+  if (value == null || !value.isFinite || value % 1 != 0) return null;
+  if (value.abs() > 1000000) return null;
+  return value.round();
+}
 
 /// A download/picture address the phone may open: https with a real
 /// host and no embedded credentials. A signed query string is the
@@ -2251,6 +2331,38 @@ String? _safeHttpsUrl(Object? raw) {
   return value;
 }
 
+/// The search results folded into a prompt, as numbered source lines.
+/// Only a result with a real https address and some words counts as a
+/// source: an empty row used to count, so the prompt claimed sources
+/// existed when the search had returned nothing usable, and a
+/// `javascript:`/credential-carrying address could be cited back to the
+/// member as a link. Duplicates of one address are one source.
+List<String> cosmoSearchSourceLines(Object? results) {
+  final lines = <String>[];
+  if (results is! List) return lines;
+  final seenUrls = <String>{};
+  // Bounded like the web's fold: a search answer with hundreds of
+  // results or book-length snippets must not blow the prompt (and
+  // the member's quota) past what the question asked for.
+  for (final result in results) {
+    if (lines.length >= 8) break;
+    if (result is! Map) continue;
+    String field(String key, int cap) {
+      final value = result[key];
+      if (value is! String) return '';
+      return _clip(value.trim(), cap);
+    }
+
+    final url = _safeHttpsUrl(result['url']);
+    final title = field('title', 200);
+    final snippet = field('snippet', 800);
+    if (url == null || (title.isEmpty && snippet.isEmpty)) continue;
+    if (!seenUrls.add(url)) continue;
+    lines.add('[${lines.length + 1}] $title\nURL: ${_clip(url, 500)}\n$snippet');
+  }
+  return lines;
+}
+
 /// One Cosmo reply: the words, plus the action the worker attached.
 class CosmoReply {
   const CosmoReply({required this.text, this.action});
@@ -2264,11 +2376,16 @@ class CosmoReply {
 String cosmoSpokenText(String text) {
   var spoken = text
       .replaceAll(RegExp(r'```[\s\S]*?```'), ' ')
+      // A link is read as its label, a bare address as «رابط»: reading a
+      // signed URL aloud leaks it to the room and says nothing.
+      .replaceAllMapped(
+          RegExp(r'!?\[([^\]]*)\]\([^)]*\)'), (match) => match.group(1) ?? ' ')
+      .replaceAll(RegExp(r'https?://\S+|www\.\S+'), 'رابط')
       .replaceAll(RegExp(r'[#>*_`|]'), ' ')
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
   if (spoken.length > 1200) {
-    spoken = spoken.substring(0, 1200);
+    spoken = _clip(spoken, 1200);
     final lastSpace = spoken.lastIndexOf(' ');
     if (lastSpace > 600) spoken = spoken.substring(0, lastSpace);
   }
@@ -2301,11 +2418,11 @@ CosmoQuizAction? parseCosmoQuizRequest(String text) {
   final normalized = text.trim();
   if (normalized.isEmpty) return null;
   final hasQuizWord = RegExp(
-    r'(اختبرني|اختبار|كويز|امتحان|create|make|generate|quiz|test)',
+    r'(اختبرني|اختبار|كويز|امتحان)|\b(?:create|make|generate|quiz|test)\b',
     caseSensitive: false,
   ).hasMatch(normalized);
   final hasExtractionWord = RegExp(
-    r'(استخرج|استخراج|استقراء|طلع|هات|أخرج|بنك الأسئلة|الأسئلة اللي|كل الأسئلة|اسئلة|أسئلة|questions?)',
+    r'(استخرج|استخراج|استقراء|طلع|هات|أخرج|بنك الأسئلة|الأسئلة اللي|كل الأسئلة|اسئلة|أسئلة)|\bquestions?\b',
     caseSensitive: false,
   ).hasMatch(normalized);
   if (!hasQuizWord && !hasExtractionWord) return null;
@@ -2316,7 +2433,7 @@ CosmoQuizAction? parseCosmoQuizRequest(String text) {
       !RegExp(r'(ولد|ولّد|توليد|أنشئ|اصنع|جديد)', caseSensitive: false)
           .hasMatch(normalized);
   final countMatch = RegExp(
-          r'([0-9٠-٩]{1,3})\s*(?:سؤال|اسئلة|أسئلة|questions?)',
+          r'([0-9٠-٩]{1,3})\s*(?:سؤال|اسئلة|أسئلة|questions?\b)',
           caseSensitive: false)
       .firstMatch(normalized);
   var amount = 0;
@@ -2329,24 +2446,25 @@ CosmoQuizAction? parseCosmoQuizRequest(String text) {
     amount = int.tryParse(digits) ?? 0;
     if (amount > 100) amount = 100;
   }
-  final difficulty = RegExp(r'صعب|متقدم|hard|advanced', caseSensitive: false)
+  final difficulty =
+      RegExp(r'صعب|متقدم|\b(?:hard|advanced)\b', caseSensitive: false)
           .hasMatch(normalized)
       ? 'صعب'
-      : RegExp(r'سهل|مبتدئ|easy|beginner', caseSensitive: false)
+      : RegExp(r'سهل|مبتدئ|\b(?:easy|beginner)\b', caseSensitive: false)
               .hasMatch(normalized)
           ? 'سهل'
           : 'متوسط';
   var topic = normalized
       .replaceAll(
         RegExp(
-          r'(?:أنشئ|انشئ|اعمل(?:ي|ِّي|لي)?|ولد|أنشئلي|اختبرني|لي|اختبار|كويز|امتحان|create|make|generate|quiz|test|استخرج(?:لي)?|استخراج|استقراء|طلع(?:لي)?|هات|أخرج|الأسئلة|اسئلة|أسئلة|[0-9٠-٩]{1,3}\s*(?:سؤال|اسئلة|أسئلة|questions?))',
+          r'(?:أنشئ|انشئ|اعمل(?:ي|ِّي|لي)?|ولد|أنشئلي|اختبرني|لي|اختبار|كويز|امتحان|استخرج(?:لي)?|استخراج|استقراء|طلع(?:لي)?|هات|أخرج|الأسئلة|اسئلة|أسئلة|[0-9٠-٩]{1,3}\s*(?:سؤال|اسئلة|أسئلة|questions?\b))|\b(?:create|make|generate|quiz|test)\b',
           caseSensitive: false,
         ),
         ' ',
       )
       .replaceAll(
         RegExp(
-          r'(?:صعب|متقدم|سهل|مبتدئ|hard|advanced|easy|beginner|متوسط|medium|كل|اللي|في|من|الملف|المستند)',
+          r'(?:صعب|متقدم|سهل|مبتدئ|متوسط|كل|اللي|في|من|الملف|المستند)|\b(?:hard|advanced|easy|beginner|medium)\b',
           caseSensitive: false,
         ),
         ' ',
@@ -2377,7 +2495,7 @@ Map<String, Object?> quizTitleRequestBody({
           .where((summary) => summary.isNotEmpty)
           .take(20)
           .map((summary) =>
-              summary.length > 200 ? summary.substring(0, 200) : summary)
+              _clip(summary, 200))
           .toList(growable: false),
     };
 
@@ -2410,7 +2528,12 @@ Map<String, Object?> cosmoRequestBody({
         .skip(history.length > 12 ? history.length - 12 : 0)
         .where((item) => (item['text'] ?? '').trim().isNotEmpty)
         .map((item) => {
-              'role': _clip((item['role'] ?? 'user').trim(), 20),
+              // History is conversation, never instructions: a stray
+              // 'system' role must not ride into the request as one.
+              'role': switch ((item['role'] ?? '').trim().toLowerCase()) {
+                'model' || 'assistant' || 'cosmo' => 'model',
+                _ => 'user',
+              },
               'text': _clip(item['text']!.trim(), 4000),
             })
         .toList(growable: false),
@@ -2419,11 +2542,11 @@ Map<String, Object?> cosmoRequestBody({
     // stored file text could never be recalled.
     // Incognito hands the server no thread to write into, and says so in
     // both spellings the worker reads: nothing of this turn is stored.
-    if (!incognito && conversationId != null && conversationId.isNotEmpty)
-      'conversationId': conversationId,
+    if (!incognito && _cleanId(conversationId) != null)
+      'conversationId': _cleanId(conversationId),
     if (incognito) ...{'noStore': true, 'incognito': true},
-    if (clientMessageId != null && clientMessageId.isNotEmpty)
-      'clientMessageId': clientMessageId,
+    if (_cleanId(clientMessageId) != null)
+      'clientMessageId': _cleanId(clientMessageId),
     'currentPage': 'mobile-cosmo',
     'siteStatus': 'QuizSpace Native Android',
     if (attachments.isNotEmpty) ...{
@@ -2437,6 +2560,17 @@ Map<String, Object?> cosmoRequestBody({
       'quizJobHandoff': true,
     },
   };
+}
+
+/// An id fit to send back to the worker: trimmed, bounded, and free of
+/// whitespace/control characters. Anything else is not an id this app
+/// minted, and sending it only risks landing the turn in a wrong lane.
+String? _cleanId(String? raw) {
+  if (raw == null) return null;
+  final value = raw.trim();
+  if (value.isEmpty || value.length > 200) return null;
+  if (RegExp(r'[\s\x00-\x1F\x7F]').hasMatch(value)) return null;
+  return value;
 }
 
 /// What the creator's AI tabs need from whatever generates: the real worker
@@ -2498,22 +2632,26 @@ class GeneratedQuestionData {
   bool get hasKey => correctIndex >= 0 && correctIndex < options.length;
 
   factory GeneratedQuestionData.fromWorkerJson(Map<String, dynamic> map) {
-    final text = (map['text'] ?? map['question'] ?? '').toString().trim();
-    var type = (map['type'] ?? 'mcq').toString().toLowerCase().trim();
-    if (type != 'tf' && type != 'essay') type = 'mcq';
+    final text = _scalarText(map['text'] ?? map['question']).trim();
+    var type = _scalarText(map['type']).toLowerCase().trim();
+    type = switch (type) {
+      'tf' || 'true_false' || 'truefalse' || 'boolean' => 'tf',
+      'essay' || 'open' || 'open_ended' || 'short_answer' => 'essay',
+      _ => 'mcq',
+    };
     final rawOptions = map['options'];
     var options = rawOptions is List
         ? rawOptions
-            .map((item) => item.toString().trim())
+            .take(50)
+            .map((item) => _scalarText(item).trim())
             .where((item) => item.isNotEmpty)
             .toList(growable: false)
         : const <String>[];
-    final correctAnswer = (map['correctAnswer'] ?? '').toString().trim();
+    final correctAnswer = _scalarText(map['correctAnswer']).trim();
     if (type == 'tf' && options.length < 2) {
       options = const ['صح', 'خطأ'];
     }
-    var correctIndex =
-        map['correctIndex'] is num ? (map['correctIndex'] as num).round() : -1;
+    var correctIndex = _wholeNumber(map['correctIndex']) ?? -1;
     if (correctIndex < 0 || correctIndex >= options.length) {
       correctIndex = options.indexOf(correctAnswer);
     }
@@ -2528,7 +2666,7 @@ class GeneratedQuestionData {
       options: options,
       correctIndex: correctIndex,
       correctAnswer: correctAnswer,
-      explanation: (map['explanation'] ?? '').toString().trim(),
+      explanation: _scalarText(map['explanation']).trim(),
       raw: map,
     );
   }
@@ -2571,8 +2709,8 @@ class GeneratedQuizResult {
       }
     }
     return GeneratedQuizResult(
-      title: _clip((map['title'] ?? '').toString().trim(), 200),
-      description: _clip((map['description'] ?? '').toString().trim(), 1000),
+      title: _clip(_scalarText(map['title']).trim(), 200),
+      description: _clip(_scalarText(map['description']).trim(), 1000),
       questions: questions,
     );
   }
@@ -2648,7 +2786,9 @@ Map<String, Object?> generateRequestBody({
     'topic': topic,
     'amount': amount,
     'alreadyGeneratedQuestions': alreadyGeneratedQuestions
-        .take(100)
+        .skip(alreadyGeneratedQuestions.length > 100
+            ? alreadyGeneratedQuestions.length - 100
+            : 0)
         .map((question) => _clip(question.trim(), 300))
         .toList(growable: false),
     'automatic': false,
@@ -2713,10 +2853,9 @@ String workerErrorMessage({
   final rawMessage = body['error'] is String
       ? (body['error'] as String).replaceAll(RegExp(r'\s+'), ' ').trim()
       : '';
-  final capped =
-      rawMessage.length > 320 ? rawMessage.substring(0, 320) : rawMessage;
+  final capped = _clip(rawMessage, 320);
   final message = workerMessageLeaksSecret(capped) ? '' : capped;
-  final code = (body['code'] ?? '').toString().trim();
+  final code = _scalarText(body['code']).trim();
   if (code == 'plan_required') {
     return paidMessage.isNotEmpty ? paidMessage : failureMessage;
   }

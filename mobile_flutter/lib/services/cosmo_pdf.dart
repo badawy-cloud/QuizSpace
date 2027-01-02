@@ -42,6 +42,7 @@ class CosmoPdfBlock {
     this.rows = const [],
     this.calloutKind = CosmoPdfCalloutKind.note,
     this.calloutTitle = '',
+    this.verbatim = false,
   });
 
   final CosmoPdfBlockKind kind;
@@ -58,6 +59,10 @@ class CosmoPdfBlock {
 
   final CosmoPdfCalloutKind calloutKind;
   final String calloutTitle;
+
+  /// Fenced code: [text] is drawn exactly as written, line breaks and
+  /// markdown-looking characters included, never re-read as markup.
+  final bool verbatim;
 }
 
 const _calloutLabels = <String, (CosmoPdfCalloutKind, String)>{
@@ -87,15 +92,55 @@ List<CosmoPdfBlock> parseCosmoPdfBlocks(String markdown) {
 
   bool isTableRow(String line) =>
       line.startsWith('|') && line.endsWith('|') && line.length > 2;
-  bool isTableSeparator(String line) =>
-      RegExp(r'^\|[\s:|-]+\|$').hasMatch(line) && line.contains('-');
-  List<String> tableCells(String line) =>
-      line.substring(1, line.length - 1).split('|').take(12).map((cell) {
-        final clean = cell.trim();
-        // One book-length cell would be laid out whole before its first
-        // slice paints; a table cell is a phrase, not a chapter.
-        return clean.length > 4000 ? clean.substring(0, 4000) : clean;
-      }).toList();
+  // Splits on unescaped pipes only: a cell may carry a literal «\|»
+  // (a formula, a set), and splitting there invents a column and
+  // shifts every cell after it into the wrong one.
+  List<String> splitCells(String line) {
+    var body = line.trim();
+    if (body.startsWith('|')) body = body.substring(1);
+    if (body.endsWith('|') && !body.endsWith(r'\|')) {
+      body = body.substring(0, body.length - 1);
+    }
+    final cells = <String>[];
+    final current = StringBuffer();
+    for (var index = 0; index < body.length; index++) {
+      final char = body[index];
+      if (char == r'\' && index + 1 < body.length && body[index + 1] == '|') {
+        current.write('|');
+        index++;
+      } else if (char == '|') {
+        cells.add(current.toString());
+        current.clear();
+      } else {
+        current.write(char);
+      }
+    }
+    cells.add(current.toString());
+    return cells;
+  }
+
+  bool isTableSeparator(String line) {
+    if (!line.contains('-')) return false;
+    final cells = splitCells(line);
+    return cells.isNotEmpty &&
+        cells.every((cell) => RegExp(r'^\s*:?-{1,}:?\s*$').hasMatch(cell));
+  }
+
+  List<String> tableCells(String line) {
+    final cells = splitCells(line).map((cell) {
+      final clean = cell.trim();
+      // One book-length cell would be laid out whole before its first
+      // slice paints; a table cell is a phrase, not a chapter.
+      return _truncate(clean, 4000);
+    }).toList();
+    // The page draws at most six columns. Columns past the sixth are
+    // folded into it, not dropped: a wide comparison table losing its
+    // last columns silently is worse than one crowded cell.
+    if (cells.length > 6) {
+      return [...cells.take(5), cells.skip(5).join(' | ')];
+    }
+    return cells;
+  }
 
   var i = 0;
   while (i < lines.length) {
@@ -109,6 +154,35 @@ List<CosmoPdfBlock> parseCosmoPdfBlocks(String markdown) {
       flushParagraph();
       continue;
     }
+    final fence = RegExp(r'^(```+|~~~+)').firstMatch(line);
+    // A fence that also closes on the same line is inline code in a
+    // sentence, not a block: opening a block there would swallow the
+    // rest of the answer as code.
+    if (fence != null &&
+        !line.substring(fence.end).contains(fence.group(1)![0] * 3)) {
+      flushParagraph();
+      final marker = fence.group(1)![0];
+      final code = <String>[];
+      // Raw lines, untrimmed: indentation and line breaks are the
+      // content. An unclosed fence (a truncated answer) runs to the
+      // end rather than leaking its lines back into the prose parser,
+      // where a «# comment» would become a section heading.
+      while (i < lines.length) {
+        final raw = lines[i];
+        i++;
+        if (raw.trim().startsWith(marker * 3)) break;
+        code.add(raw);
+      }
+      final text = code.join('\n').trim();
+      if (text.isNotEmpty) {
+        blocks.add(CosmoPdfBlock(
+          kind: CosmoPdfBlockKind.paragraph,
+          text: _truncate(text, 60000),
+          verbatim: true,
+        ));
+      }
+      continue;
+    }
     final heading = RegExp(r'^(#{1,6})\s+(.+)$').firstMatch(line);
     if (heading != null) {
       flushParagraph();
@@ -116,15 +190,27 @@ List<CosmoPdfBlock> parseCosmoPdfBlocks(String markdown) {
         kind: CosmoPdfBlockKind.heading,
         level: math.min(3, heading.group(1)!.length),
         text: () {
-          final headingText = _stripInline(heading.group(2)!.trim());
-          return headingText.length > 300
-              ? headingText.substring(0, 300)
-              : headingText;
+          // A closing run of hashes («## العنوان ##») is markup, not
+          // part of the title the cover and contents repeat.
+          final headingText = _stripInline(heading
+              .group(2)!
+              .trim()
+              .replaceAll(RegExp(r'\s+#+\s*$'), '')
+              .trim());
+          return _truncate(headingText, 300);
         }(),
       ));
       continue;
     }
-    if (isTableRow(line)) {
+    // A table may also be written without the outer pipes («الاسم |
+    // النسبة» over «--- | ---»); the separator row under it, with the
+    // same cell count, is what tells it apart from prose with a pipe.
+    final bareTable = !isTableRow(line) &&
+        line.contains('|') &&
+        i < lines.length &&
+        isTableSeparator(lines[i].trim()) &&
+        splitCells(line).length == splitCells(lines[i].trim()).length;
+    if (isTableRow(line) || bareTable) {
       flushParagraph();
       final rows = <List<String>>[];
       var current = line;
@@ -132,7 +218,8 @@ List<CosmoPdfBlock> parseCosmoPdfBlocks(String markdown) {
         if (!isTableSeparator(current)) rows.add(tableCells(current));
         if (i >= lines.length) break;
         final next = lines[i].trim();
-        if (!isTableRow(next)) break;
+        if (next.startsWith('#') || next.startsWith('>')) break;
+        if (!isTableRow(next) && !next.contains('|')) break;
         current = next;
         i++;
       }
@@ -144,31 +231,44 @@ List<CosmoPdfBlock> parseCosmoPdfBlocks(String markdown) {
     if (line.startsWith('>')) {
       flushParagraph();
       final body = <String>[];
-      var current = line.replaceFirst(RegExp(r'^>\s?'), '').trim();
+      // Repeated markers are a nested quote, not text: «>>» must not
+      // leave a stray «>» at the start of the box.
+      String unquote(String quoted) =>
+          quoted.replaceFirst(RegExp(r'^(>\s?)+'), '').trim();
+      var current = unquote(line);
       CosmoPdfCalloutKind kind = CosmoPdfCalloutKind.note;
       var title = 'ملاحظة';
       for (final entry in _calloutLabels.entries) {
-        final match =
-            RegExp('^${entry.key}\\s*[:：]?\\s*(.*)\$').firstMatch(current);
+        // The label must end at its colon (or stand alone): without
+        // that, «> تعريفات مهمة» matched «تعريف» and the box ate the
+        // first letters of the sentence it was quoting. Cosmo also
+        // bolds the label sometimes («> **تعريف:**»), so the bold
+        // markers around it are markup here, not text.
+        final match = RegExp(
+                '^\\*{0,2}${entry.key}\\*{0,2}(?:\\s*[:：]\\*{0,2}\\s*(.*))?\$')
+            .firstMatch(current);
         if (match != null) {
           kind = entry.value.$1;
           title = entry.value.$2;
-          current = match.group(1)!.trim();
+          current = (match.group(1) ?? '').trim();
           break;
         }
       }
       if (current.isNotEmpty) body.add(current);
       while (i < lines.length && lines[i].trim().startsWith('>')) {
-        final extra = lines[i].trim().replaceFirst(RegExp(r'^>\s?'), '').trim();
+        final extra = unquote(lines[i].trim());
         if (extra.isNotEmpty) body.add(extra);
         i++;
       }
-      blocks.add(CosmoPdfBlock(
-        kind: CosmoPdfBlockKind.callout,
-        text: body.join(' '),
-        calloutKind: kind,
-        calloutTitle: title,
-      ));
+      // An empty quote is not a note worth a box on the page.
+      if (body.isNotEmpty) {
+        blocks.add(CosmoPdfBlock(
+          kind: CosmoPdfBlockKind.callout,
+          text: body.join(' '),
+          calloutKind: kind,
+          calloutTitle: title,
+        ));
+      }
       continue;
     }
     final bullet = RegExp(r'^[-*•]\s+(.+)$').firstMatch(line);
@@ -178,12 +278,22 @@ List<CosmoPdfBlock> parseCosmoPdfBlocks(String markdown) {
           kind: CosmoPdfBlockKind.bullet, text: bullet.group(1)!.trim()));
       continue;
     }
-    final numbered = RegExp(r'^(\d{1,3})[.)]\s+(.+)$').firstMatch(line);
+    // Arabic-Indic digits («١.») are how an Arabic answer often numbers
+    // its steps; they are the same list, not prose starting with a
+    // stray digit.
+    final numbered =
+        RegExp(r'^([0-9٠-٩]{1,3})[.)]\s+(.+)$').firstMatch(line);
     if (numbered != null) {
       flushParagraph();
+      final digits = numbered
+          .group(1)!
+          .replaceAllMapped(
+              RegExp(r'[٠-٩]'),
+              (match) =>
+                  '${match.group(0)!.codeUnitAt(0) - 0x660}');
       blocks.add(CosmoPdfBlock(
         kind: CosmoPdfBlockKind.numbered,
-        number: int.parse(numbered.group(1)!),
+        number: int.parse(digits),
         text: numbered.group(2)!.trim(),
       ));
       continue;
@@ -207,7 +317,9 @@ String cosmoPdfTitle(String markdown, {String fallback = 'رد كوزمو'}) {
 /// A filesystem-safe `.pdf` name for [title].
 String cosmoPdfFileName(String title) {
   var base = title
-      .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F\x7F]'), ' ')
+      .replaceAll(
+          RegExp(r'[\\/:*?"<>|\x00-\x1F\x7F\u202A-\u202E\u2066-\u2069\uFEFF]'),
+          ' ')
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
   if (base.toLowerCase().endsWith('.pdf')) {
@@ -216,12 +328,80 @@ String cosmoPdfFileName(String title) {
   base = base.replaceAll(RegExp(r'\.+\s*$'), '').trim();
   // A heading-length title is a filename no filesystem accepts; the
   // save dialog failing on name length looks like the export broke.
-  if (base.length > 80) base = base.substring(0, 80).trim();
+  // The cut can land after a dot or inside an emoji, so it is cleaned
+  // again afterwards rather than trusted.
+  base = _truncate(base, 80).replaceAll(RegExp(r'[.\s]+$'), '').trim();
   final stem = base.isEmpty ? 'cosmo' : base;
   return '$stem.pdf';
 }
 
-String _stripInline(String text) => text
+/// [text] cut to at most [maxLength] code units without splitting a
+/// surrogate pair, so a cap never leaves half an emoji to render as a
+/// replacement box in the document or its file name.
+String _truncate(String text, int maxLength) {
+  if (text.length <= maxLength) return text;
+  var cut = text.substring(0, maxLength);
+  final last = cut.codeUnitAt(cut.length - 1);
+  if (last >= 0xD800 && last <= 0xDBFF) {
+    cut = cut.substring(0, cut.length - 1);
+  }
+  return cut;
+}
+
+/// Links, images and HTML written into an answer, as the words a
+/// printed page can carry. A raster page cannot be tapped, so a link
+/// keeps its address beside its text (unless the text already is the
+/// address); an image keeps its alt text; `<br>` is a line break and
+/// other tags are markup. Entities decode once, `&amp;` last so an
+/// escaped `&amp;lt;` stays the literal text it was written as.
+String _cleanInline(String text) {
+  var cleaned = text.replaceAllMapped(
+    RegExp(r'!\[([^\]]*)\]\(([^)]*)\)'),
+    (match) => match.group(1)!.trim(),
+  );
+  cleaned = cleaned.replaceAllMapped(
+    RegExp(r'\[([^\]]+)\]\(([^)]*)\)'),
+    (match) {
+      final label = match.group(1)!.trim();
+      // Drop an optional «"title"» after the address.
+      final url = match.group(2)!.trim().split(RegExp(r'\s+')).first;
+      if (url.isEmpty || url == label) return label;
+      return '$label ($url)';
+    },
+  );
+  cleaned = cleaned.replaceAllMapped(
+    RegExp(r'<((?:https?|mailto):[^>\s]+)>'),
+    (match) => match.group(1)!,
+  );
+  cleaned = cleaned.replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n');
+  cleaned = cleaned.replaceAll(RegExp(r'</?[a-zA-Z][^>]*>'), '');
+  cleaned = cleaned.replaceAllMapped(
+    RegExp(r'&#(x[0-9a-fA-F]+|\d+);'),
+    (match) {
+      final body = match.group(1)!;
+      final code = body.startsWith('x')
+          ? int.tryParse(body.substring(1), radix: 16)
+          : int.tryParse(body);
+      if (code == null ||
+          code <= 0 ||
+          code > 0x10FFFF ||
+          (code >= 0xD800 && code <= 0xDFFF)) {
+        return match.group(0)!;
+      }
+      return String.fromCharCode(code);
+    },
+  );
+  return cleaned
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&apos;', "'")
+      .replaceAll('&amp;', '&');
+}
+
+String _stripInline(String text) => _cleanInline(text)
+    .replaceAll(RegExp(r'\*\*\*(.+?)\*\*\*'), r'$1')
     .replaceAll(RegExp(r'\*\*(.+?)\*\*'), r'$1')
     .replaceAll(RegExp(r'==(.+?)=='), r'$1')
     .replaceAll('`', '')
@@ -232,14 +412,16 @@ Future<Uint8List> buildCosmoPdf({
   required String title,
   required String markdown,
 }) async {
-  final rawTitle = title.trim();
+  // One line, whatever the caller handed over: a title with line
+  // breaks painted them into the cover and wrapped the footer off
+  // the page.
+  final rawTitle = title.replaceAll(RegExp(r'\s+'), ' ').trim();
   // The cover, footer and PDF info dictionary all carry the title; an
   // answer-length "title" painted over the whole cover.
-  final cleanTitle = rawTitle.isEmpty
-      ? 'رد كوزمو'
-      : (rawTitle.length > 160 ? rawTitle.substring(0, 160) : rawTitle);
-  final capped =
-      markdown.length > 300000 ? markdown.substring(0, 300000) : markdown;
+  final cleanTitle =
+      rawTitle.isEmpty ? 'رد كوزمو' : _truncate(rawTitle, 160).trim();
+  final truncated = markdown.length > 300000;
+  final capped = truncated ? _truncate(markdown, 300000) : markdown;
   var blocks = parseCosmoPdfBlocks(capped);
   // The cover carries the title; a matching first heading would repeat it.
   if (blocks.isNotEmpty &&
@@ -251,6 +433,20 @@ Future<Uint8List> buildCosmoPdf({
   if (blocks.isEmpty) {
     blocks = const [
       CosmoPdfBlock(kind: CosmoPdfBlockKind.paragraph, text: 'لا يوجد محتوى.'),
+    ];
+  }
+  if (truncated) {
+    // Said on the first page, not discovered at the abrupt end: the
+    // export holds the first part of a very long answer, and a
+    // student revising from it should know the rest is missing.
+    blocks = [
+      const CosmoPdfBlock(
+        kind: CosmoPdfBlockKind.callout,
+        text: 'المحتوى أطول من حد التصدير، فالملف ده فيه أول جزء منه بس.',
+        calloutKind: CosmoPdfCalloutKind.note,
+        calloutTitle: 'ملاحظة',
+      ),
+      ...blocks,
     ];
   }
 
@@ -550,12 +746,19 @@ class _Renderer {
       color: _t.inkFaint,
     );
     _paintText(canvas, title, style,
-        x: _margin + 220, width: _contentWidth - 220, y: lineY + 16);
+        x: _margin + 220,
+        width: _contentWidth - 220,
+        y: lineY + 16,
+        maxLines: 1);
     final total = totalPages;
     final label =
         total == null ? 'صفحة $pageNumber' : 'صفحة $pageNumber من $total';
     _paintText(canvas, label, style,
-        x: _margin, width: 210, y: lineY + 16, align: TextAlign.left);
+        x: _margin,
+        width: 210,
+        y: lineY + 16,
+        align: TextAlign.left,
+        maxLines: 1);
   }
 
   // --- text helpers -----------------------------------------------------
@@ -566,50 +769,68 @@ class _Renderer {
     required double width,
     TextAlign align = TextAlign.right,
     bool rich = false,
+    bool onDark = false,
+    int? maxLines,
   }) {
     final painter = TextPainter(
       text: rich
-          ? TextSpan(children: _inlineSpans(text, style))
+          ? TextSpan(children: _inlineSpans(text, style, onDark: onDark))
           : TextSpan(text: text, style: style),
       textDirection: TextDirection.rtl,
       textAlign: align,
+      // A one-line slot (footer, contents row, chip) ellipsises a long
+      // title instead of wrapping it over the rows below or off the
+      // foot of the page.
+      maxLines: maxLines,
+      ellipsis: maxLines == null ? null : '…',
     )..layout(minWidth: width, maxWidth: width);
     return painter;
   }
 
-  /// `**bold**` and `==accent==` spans over the base style.
-  List<TextSpan> _inlineSpans(String text, TextStyle base) {
+  /// `**bold**` and `==accent==` spans over the base style. On a dark
+  /// ground (a table header) the emphasis colours flip with it: ink on
+  /// ink-green was a bold word nobody could read.
+  List<TextSpan> _inlineSpans(String text, TextStyle base,
+      {bool onDark = false}) {
+    final cleaned = _cleanInline(text);
     final spans = <TextSpan>[];
-    final pattern = RegExp(r'\*\*(.+?)\*\*|==(.+?)==|`([^`]+)`');
+    final pattern =
+        RegExp(r'\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|==(.+?)==|`([^`]+)`');
     var start = 0;
-    for (final match in pattern.allMatches(text)) {
+    for (final match in pattern.allMatches(cleaned)) {
       if (match.start > start) {
-        spans.add(
-            TextSpan(text: text.substring(start, match.start), style: base));
+        spans.add(TextSpan(
+            text: cleaned.substring(start, match.start), style: base));
       }
-      if (match.group(1) != null) {
+      final bold = match.group(1) ?? match.group(2);
+      if (bold != null) {
         spans.add(TextSpan(
-          text: match.group(1),
-          style: base.copyWith(fontWeight: FontWeight.w700, color: _t.ink),
+          text: bold,
+          style: base.copyWith(
+            fontWeight: FontWeight.w700,
+            color: onDark ? _t.onPrimary : _t.ink,
+          ),
         ));
-      } else if (match.group(2) != null) {
+      } else if (match.group(3) != null) {
         spans.add(TextSpan(
-          text: match.group(2),
-          style:
-              base.copyWith(fontWeight: FontWeight.w700, color: _t.brassDeep),
+          text: match.group(3),
+          style: base.copyWith(
+            fontWeight: FontWeight.w700,
+            color: onDark ? _t.brassBright : _t.brassDeep,
+          ),
         ));
       } else {
         spans.add(TextSpan(
-          text: match.group(3),
+          text: match.group(4),
           style: base.copyWith(fontWeight: FontWeight.w700),
         ));
       }
       start = match.end;
     }
-    if (start < text.length) {
-      spans.add(TextSpan(text: text.substring(start), style: base));
+    if (start < cleaned.length) {
+      spans.add(TextSpan(text: cleaned.substring(start), style: base));
     }
-    return spans.isEmpty ? [TextSpan(text: text, style: base)] : spans;
+    return spans.isEmpty ? [TextSpan(text: cleaned, style: base)] : spans;
   }
 
   void _paintText(
@@ -620,8 +841,9 @@ class _Renderer {
     required double width,
     required double y,
     TextAlign align = TextAlign.right,
+    int? maxLines,
   }) {
-    _painter(text, style, width: width, align: align)
+    _painter(text, style, width: width, align: align, maxLines: maxLines)
         .paint(canvas, Offset(x, y));
   }
 
@@ -741,7 +963,10 @@ class _Renderer {
       y: y,
     );
     y += 90;
-    final titlePainter = _painter(
+    // A long title steps down in size until it fits its band: at the
+    // full display size a 160-character title ran over the badge, the
+    // description and the foot of the cover.
+    var titlePainter = _painter(
       title,
       TextStyle(
         fontFamily: QsFont.displayFamily,
@@ -752,6 +977,20 @@ class _Renderer {
       ),
       width: _contentWidth,
     );
+    for (final fontSize in [68.0, 56.0, 46.0, 38.0]) {
+      if (titlePainter.height <= 600) break;
+      titlePainter = _painter(
+        title,
+        TextStyle(
+          fontFamily: QsFont.displayFamily,
+          fontSize: fontSize,
+          height: 1.45,
+          fontWeight: QsFont.display,
+          color: _t.onPrimary,
+        ),
+        width: _contentWidth,
+      );
+    }
     titlePainter.paint(canvas, Offset(_margin, y));
     y += titlePainter.height + 44;
     canvas.drawRect(
@@ -859,6 +1098,7 @@ class _Renderer {
           width: 72,
           y: y + 16,
           align: TextAlign.center,
+          maxLines: 1,
         );
         _paintText(
           canvas,
@@ -873,6 +1113,7 @@ class _Renderer {
           x: _margin + 130,
           width: _contentWidth - 260,
           y: y + 14,
+          maxLines: 1,
         );
         final page = sectionPages[blockIndex];
         _paintText(
@@ -888,6 +1129,7 @@ class _Renderer {
           width: 90,
           y: y + 16,
           align: TextAlign.left,
+          maxLines: 1,
         );
         y += rowHeight;
         index++;
@@ -910,7 +1152,8 @@ class _Renderer {
         }
       case CosmoPdfBlockKind.paragraph:
         _flow(
-          _painter(block.text, _bodyStyle, width: _contentWidth, rich: true),
+          _painter(block.text, _bodyStyle,
+              width: _contentWidth, rich: !block.verbatim),
           x: _margin,
           gapAfter: 18,
         );
@@ -952,6 +1195,7 @@ class _Renderer {
               width: 48,
               y: centre.dy - 19,
               align: TextAlign.center,
+              maxLines: 1,
             );
           },
         );
@@ -1166,8 +1410,15 @@ class _Renderer {
       weights[column] = math.min(34, longest).toDouble();
     }
     final totalWeight = weights.reduce((a, b) => a + b);
+    // Every column keeps a floor width before the rest is shared by
+    // weight: one short column beside five long ones used to come out
+    // narrower than its own padding, and its text was laid out at a
+    // negative width.
+    const minColumnWidth = 96.0;
+    final shared = _contentWidth - minColumnWidth * columnCount;
     final widths = [
-      for (final weight in weights) _contentWidth * weight / totalWeight,
+      for (final weight in weights)
+        minColumnWidth + shared * weight / totalWeight,
     ];
     // RTL: the first column sits on the right.
     final lefts = List<double>.filled(columnCount, 0);
@@ -1192,7 +1443,7 @@ class _Renderer {
         for (var column = 0; column < columnCount; column++)
           column < rows[rowIndex].length
               ? _painter(rows[rowIndex][column], style,
-                  width: widths[column] - 36, rich: !header)
+                  width: widths[column] - 36, rich: true, onDark: header)
               : null,
       ];
       final rowHeight = cells.fold<double>(
