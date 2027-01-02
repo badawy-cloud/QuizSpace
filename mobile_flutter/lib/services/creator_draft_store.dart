@@ -73,28 +73,44 @@ class CreatorDraft {
       };
 
   static CreatorDraft? fromJson(Map<String, dynamic> map) {
+    // A container where a scalar belongs reads as absent, never as its
+    // `"{...}"` string form restored into the form.
+    String scalarText(Object? value) => value is String
+        ? value
+        : value is num && value.isFinite
+            ? value.toString()
+            : '';
+    // String numbers count; NaN/Infinity read as absent instead of
+    // throwing in `.round()` while a draft is being restored.
+    int scalarInt(Object? value) {
+      final parsed = value is num
+          ? value.toDouble()
+          : double.tryParse(scalarText(value).trim());
+      return parsed == null || !parsed.isFinite ? 0 : parsed.round();
+    }
+
     final rawQuestions = map['questions'];
-    final savedAt = DateTime.tryParse((map['saved_at'] ?? '').toString());
+    final savedAt = DateTime.tryParse(scalarText(map['saved_at']).trim());
     if (rawQuestions is! List || savedAt == null) return null;
     final validQuestions = rawQuestions
         .whereType<Map>()
-        .map((item) => Map<String, dynamic>.from(item))
+        .map((item) => <String, dynamic>{
+              for (final entry in item.entries)
+                if (entry.key is String) entry.key as String: entry.value,
+            })
         .toList(growable: false);
-    final previouslyDropped = map['dropped_question_count'] is num
-        ? (map['dropped_question_count'] as num).round()
-        : 0;
+    final previouslyDropped = scalarInt(map['dropped_question_count']);
+    final category = scalarText(map['category']).trim();
     return CreatorDraft(
-      title: (map['title'] ?? '').toString(),
-      description: (map['description'] ?? '').toString(),
-      category: (map['category'] ?? 'عام').toString(),
-      timeLimit: map['time_limit'] is num
-          ? (map['time_limit'] as num).round().clamp(0, 86400)
-          : 0,
+      title: scalarText(map['title']),
+      description: scalarText(map['description']),
+      category: category.isEmpty ? 'عام' : category,
+      timeLimit: scalarInt(map['time_limit']).clamp(0, 86400),
       essayGradingMode:
-          (map['essay_grading_mode'] ?? 'manual').toString() == 'ai'
+          scalarText(map['essay_grading_mode']).trim().toLowerCase() == 'ai'
               ? 'ai'
               : 'manual',
-      coverUrl: (map['cover_url'] ?? '').toString(),
+      coverUrl: scalarText(map['cover_url']),
       questions: validQuestions.take(maxQuestions).toList(growable: false),
       savedAt: savedAt,
       droppedQuestionCount: (previouslyDropped < 0 ? 0 : previouslyDropped) +
@@ -135,44 +151,94 @@ class CreatorDraftStore {
     }
   }
 
-  Future<void> save(CreatorDraft draft, {String memberId = ''}) async {
+  /// Every operation runs one at a time, in the order it was asked for,
+  /// like ExtractionJobStore. Unserialized, an autosave still encoding
+  /// while publish clears the slot could land its write after the clear
+  /// and resurrect the just-published quiz as a draft.
+  static Future<void> _chain = Future<void>.value();
+
+  static Future<T> _serialized<T>(Future<T> Function() operation) {
+    final run = _chain.then((_) => operation());
+    _chain = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  /// A question map made JSON-safe: non-finite doubles (a NaN score from
+  /// a malformed extraction) become null and non-string keys are dropped,
+  /// instead of `jsonEncode` throwing and the whole autosave being lost.
+  static Object? _jsonSafe(Object? value) {
+    if (value is double && !value.isFinite) return null;
+    if (value is Map) {
+      return <String, dynamic>{
+        for (final entry in value.entries)
+          if (entry.key is String) entry.key as String: _jsonSafe(entry.value),
+      };
+    }
+    if (value is List) return value.map(_jsonSafe).toList(growable: false);
+    return value;
+  }
+
+  Future<void> save(CreatorDraft draft, {String memberId = ''}) =>
+      _serialized(() => _save(draft, memberId: memberId));
+
+  Future<void> _save(CreatorDraft draft, {String memberId = ''}) async {
     // No member, no slot: a draft written under a shared 'local' key
     // (uid momentarily null at creator open) would be invisible to
     // its owner later and visible to the next null-uid session.
     if (memberId.trim().isEmpty) return;
-    final prefs = await _prefs();
-    if (prefs == null) return;
-    if (!draft.hasContent) {
-      await prefs.remove(keyFor(memberId));
-      // A cleared form must not resurrect the legacy draft on the
-      // next load.
-      await prefs.remove(legacyKey);
-      return;
-    }
-    var questions = draft.questions;
-    var dropped = draft.droppedQuestionCount;
-    var encoded = jsonEncode(draft.toJson());
-    // Shed questions from the end (counted, so the restore notice
-    // discloses them) until the draft fits; a draft whose text alone
-    // busts the cap is not stored at all.
-    while (
-        utf8.encode(encoded).length > maxStoredBytes && questions.isNotEmpty) {
-      questions = questions.sublist(0, questions.length - 1);
-      dropped++;
-      encoded = jsonEncode(CreatorDraft(
-        title: draft.title,
-        description: draft.description,
-        category: draft.category,
-        timeLimit: draft.timeLimit,
-        essayGradingMode: draft.essayGradingMode,
-        coverUrl: draft.coverUrl,
-        questions: questions,
-        savedAt: draft.savedAt,
-        droppedQuestionCount: dropped,
-      ).toJson());
-    }
-    if (utf8.encode(encoded).length > maxStoredBytes) return;
-    await prefs.setString(keyFor(memberId), encoded);
+    // Autosave is best-effort: a storage or encoding failure must never
+    // throw into the form the member is typing in.
+    try {
+      final prefs = await _prefs();
+      if (prefs == null) return;
+      if (!draft.hasContent) {
+        await prefs.remove(keyFor(memberId));
+        // A cleared form must not resurrect the legacy draft on the
+        // next load.
+        await prefs.remove(legacyKey);
+        return;
+      }
+      var questions = draft.questions
+          .map((question) => _jsonSafe(question) as Map<String, dynamic>)
+          .toList(growable: false);
+      var dropped =
+          draft.droppedQuestionCount < 0 ? 0 : draft.droppedQuestionCount;
+      String encode() => jsonEncode(CreatorDraft(
+            title: draft.title,
+            description: draft.description,
+            category: draft.category,
+            timeLimit: draft.timeLimit,
+            essayGradingMode: draft.essayGradingMode,
+            coverUrl: draft.coverUrl,
+            questions: questions,
+            savedAt: draft.savedAt,
+            droppedQuestionCount: dropped,
+          ).toJson());
+      var encoded = encode();
+      // Shed questions from the end (counted, so the restore notice
+      // discloses them) until the draft fits; a draft whose text alone
+      // busts the cap is not stored at all. Each pass prices the tail
+      // questions once instead of re-encoding the whole draft per
+      // dropped question (200 questions meant 200 megabyte encodes on
+      // the typing thread).
+      while (utf8.encode(encoded).length > maxStoredBytes &&
+          questions.isNotEmpty) {
+        var excess = utf8.encode(encoded).length - maxStoredBytes;
+        var keep = questions.length;
+        while (keep > 0 && excess > 0) {
+          final tailBytes = utf8.encode(jsonEncode(questions[keep - 1])).length;
+          // Removing the last question saves its bytes; each further
+          // one also saves its separating comma.
+          excess -= tailBytes + (keep == questions.length ? 0 : 1);
+          keep--;
+        }
+        dropped += questions.length - keep;
+        questions = questions.sublist(0, keep);
+        encoded = encode();
+      }
+      if (utf8.encode(encoded).length > maxStoredBytes) return;
+      await prefs.setString(keyFor(memberId), encoded);
+    } catch (_) {}
   }
 
   CreatorDraft? _decode(String? raw) {
@@ -188,19 +254,38 @@ class CreatorDraftStore {
     }
   }
 
-  Future<CreatorDraft?> load({String memberId = ''}) async {
+  Future<CreatorDraft?> load({String memberId = ''}) =>
+      _serialized(() => _load(memberId: memberId));
+
+  Future<CreatorDraft?> _load({String memberId = ''}) async {
     if (memberId.trim().isEmpty) return null;
-    final prefs = await _prefs();
-    if (prefs == null) return null;
-    // The legacy slot is unowned: delete it unread, never claim it
-    // for whoever happens to sign in next.
-    if (prefs.containsKey(legacyKey)) await prefs.remove(legacyKey);
-    return _decode(prefs.getString(keyFor(memberId)));
+    try {
+      final prefs = await _prefs();
+      if (prefs == null) return null;
+      // The legacy slot is unowned: delete it unread, never claim it
+      // for whoever happens to sign in next.
+      if (prefs.containsKey(legacyKey)) await prefs.remove(legacyKey);
+      final raw = prefs.getString(keyFor(memberId));
+      final draft = _decode(raw);
+      if (draft == null && raw != null && raw.isNotEmpty) {
+        // Corrupt or content-less: delete it instead of re-decoding
+        // (and re-failing) on every creator opening.
+        await prefs.remove(keyFor(memberId));
+      }
+      return draft;
+    } catch (_) {
+      return null;
+    }
   }
 
-  Future<void> clear({String memberId = ''}) async {
-    final prefs = await _prefs();
-    await prefs?.remove(keyFor(memberId));
-    await prefs?.remove(legacyKey);
+  Future<void> clear({String memberId = ''}) =>
+      _serialized(() => _clear(memberId: memberId));
+
+  Future<void> _clear({String memberId = ''}) async {
+    try {
+      final prefs = await _prefs();
+      await prefs?.remove(keyFor(memberId));
+      await prefs?.remove(legacyKey);
+    } catch (_) {}
   }
 }

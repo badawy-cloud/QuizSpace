@@ -194,7 +194,22 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
   bool _aiTitleLocked = false;
   bool _leaving = false;
 
-  bool get _generate => widget.mode == 'generate';
+  /// True only when a job that actually ran finished failing. A pick or
+  /// validation error never ran a job, so leaving after one must not
+  /// tell the creator to clear a stored job it may still resume.
+  bool _jobFailed = false;
+
+  /// Which start attempt the callbacks on screen belong to. A late
+  /// callback from an earlier attempt (a retry superseded it) must not
+  /// repaint this attempt's progress or note.
+  int _runSeq = 0;
+
+  /// The door this page is, normalised: anything that is not exactly
+  /// `generate` is the extraction door, and the result, the runner and
+  /// the failure copy all say that same door instead of echoing a
+  /// stray mode string back to the creator.
+  String get _mode => widget.mode == 'generate' ? 'generate' : 'literal';
+  bool get _generate => _mode == 'generate';
   bool get _running =>
       _phase == QuizFileProcessPhase.uploading ||
       _phase == QuizFileProcessPhase.processing;
@@ -225,12 +240,12 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
 
   QuizFileProcessResult _result({bool background = false}) =>
       QuizFileProcessResult(
-        mode: widget.mode,
+        mode: _mode,
         fileName: _fileName,
         questionCount: _questionCount,
         job: _phase == QuizFileProcessPhase.done ? _job : null,
         background: background || _phase == QuizFileProcessPhase.background,
-        failed: _phase == QuizFileProcessPhase.error,
+        failed: _jobFailed,
       );
 
   /// Back, cancel and the system gesture all land here: the draft behind
@@ -242,7 +257,12 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
   }
 
   Future<void> _pick() async {
-    if (_running || _phase == QuizFileProcessPhase.picking) return;
+    // Only from a page at rest: picking over a running, finished or
+    // background job would swap the file under work already submitted.
+    if (_phase != QuizFileProcessPhase.idle &&
+        _phase != QuizFileProcessPhase.error) {
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _phase = QuizFileProcessPhase.picking;
@@ -255,11 +275,46 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
         setState(() => _phase = QuizFileProcessPhase.idle);
         return;
       }
+      // The same gate the service applies before any upload or quota
+      // spend, said here at pick time: an oversize or unsupported file
+      // is refused now instead of being shown «جاهز للرفع» and then
+      // offered a retry that can never succeed.
+      final refusal = picked.bytes.isEmpty
+          ? (_generate
+              ? 'الملف فاضي. اختر ملفًا فيه شرح.'
+              : 'الملف فاضي. اختر ملفًا فيه أسئلة.')
+          : picked.bytes.length > ExtractionService.maxBytes
+              ? 'حجم الملف لازم يكون 12 ميجابايت أو أقل. '
+                  'اختر ملفًا أصغر أو قسّمه.'
+              : ExtractionService.mimeFor(picked.name) == null
+                  ? 'الملفات المدعومة: PDF أو Word أو نص. '
+                      'اختر ملفًا من الأنواع دي.'
+                  : null;
+      if (refusal != null) {
+        setState(() {
+          _phase = QuizFileProcessPhase.error;
+          _error = refusal;
+          _fileName = '';
+          _bytes = null;
+          _job = null;
+          _summary = null;
+          _preview = const [];
+          _note = null;
+          _jobFailed = false;
+        });
+        return;
+      }
       setState(() {
         _fileName = picked.name;
         _bytes = picked.bytes;
         _job = null;
+        _summary = null;
+        _preview = const [];
         _note = null;
+        _error = null;
+        _jobFailed = false;
+        _uploadFraction = 0;
+        _jobPercent = 0;
         _phase = QuizFileProcessPhase.idle;
       });
     } catch (error) {
@@ -275,27 +330,42 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
 
   Future<void> _start() async {
     final bytes = _bytes;
-    if (bytes == null || bytes.isEmpty || _running) return;
+    // One job per tap, and only from rest or a failed attempt: a second
+    // tap while running, picking, done or background must never start
+    // (and pay for) another job.
+    if (bytes == null ||
+        bytes.isEmpty ||
+        (_phase != QuizFileProcessPhase.idle &&
+            _phase != QuizFileProcessPhase.error)) {
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
+    final seq = ++_runSeq;
+    bool stale() => !mounted || _leaving || seq != _runSeq;
     setState(() {
       _phase = QuizFileProcessPhase.uploading;
       _uploadFraction = 0;
       _jobPercent = 0;
       _job = null;
+      _summary = null;
+      _preview = const [];
       _error = null;
+      _jobFailed = false;
       _note = 'بيتم رفع «$_fileName»...';
     });
     try {
       final job = await widget.runJob(
         fileName: _fileName,
         bytes: bytes,
-        mode: widget.mode,
+        mode: _mode,
         questionCount: _questionCount,
         onUploadProgress: (fraction) {
-          if (!mounted || _leaving) return;
+          if (stale() || !fraction.isFinite) return;
           setState(() {
-            _uploadFraction = fraction.clamp(0.0, 1.0);
-            if (fraction >= 1) {
+            // Progress only moves forward on screen.
+            _uploadFraction =
+                math.max(_uploadFraction, fraction.clamp(0.0, 1.0));
+            if (fraction >= 1 && _phase == QuizFileProcessPhase.uploading) {
               _phase = QuizFileProcessPhase.processing;
               _note = _generate
                   ? 'اترفع الملف. بيتم توليد أسئلة جديدة من شرحه...'
@@ -304,24 +374,26 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
           });
         },
         onJob: (current) {
-          if (!mounted || _leaving) return;
+          if (stale()) return;
           setState(() {
             _phase = QuizFileProcessPhase.processing;
             if (current.progress > 0 && current.progress <= 100) {
-              _jobPercent = current.progress;
+              _jobPercent = math.max(_jobPercent, current.progress);
             }
             final message = (current.message ?? '').trim();
             if (message.isNotEmpty) _note = message;
           });
         },
       );
-      if (!mounted || _leaving) return;
-      if (_summarizeJob(job).usable == 0) {
+      if (stale()) return;
+      final summary = _summarizeJob(job);
+      if (summary.usable == 0) {
         setState(() {
           _phase = QuizFileProcessPhase.error;
           _note = null;
+          _jobFailed = true;
           _error = fileJobFailureMessage(
-            mode: widget.mode,
+            mode: _mode,
             raw: _generate
                 ? 'مفيش أسئلة جديدة اتولّدت من شرح الملف ده. جرّب ملفًا أوضح أو عددًا أقل.'
                 : 'مفيش أسئلة صالحة اتقرأت من الملف ده. جرّب ملفًا أوضح.',
@@ -331,13 +403,12 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
       }
       setState(() {
         _job = job;
-        _summary = _summarizeJob(job);
+        _summary = summary;
+        // Only questions that will actually land in the draft are
+        // previewed; an unusable one must not be shown as arriving.
         _preview = [
-          for (final raw in job.questions)
-            if ((raw['text'] ?? raw['question'] ?? '')
-                .toString()
-                .trim()
-                .isNotEmpty)
+          for (final raw in job.questions.take(200))
+            if (_isUsableQuestion(raw))
               (raw['text'] ?? raw['question']).toString().trim(),
         ].take(3).toList(growable: false);
         _phase = QuizFileProcessPhase.done;
@@ -346,21 +417,22 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
         _aiTitleLocked = _lockedNow;
       });
     } on ExtractionStillRunning {
-      if (!mounted || _leaving) return;
+      if (stale()) return;
       setState(() {
         _phase = QuizFileProcessPhase.background;
         _error = null;
         _note = extractionKeepsRunningMessage;
       });
     } catch (error) {
-      if (!mounted || _leaving) return;
+      if (stale()) return;
       setState(() {
         _phase = QuizFileProcessPhase.error;
         _note = null;
+        _jobFailed = true;
         // Mode-specific copy, always: a generation failure never reads as
         // an extraction failure, whatever words the job came back with.
         _error = fileJobFailureMessage(
-          mode: widget.mode,
+          mode: _mode,
           raw: error is MobileSessionException
               ? error.message
               : _generate
@@ -372,13 +444,20 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
   }
 
   void _anotherFile() {
+    // Only off a finished job: clearing the file under a running or
+    // background job would strand its result with no name to land by.
+    if (_phase != QuizFileProcessPhase.done) return;
+    _runSeq++;
     setState(() {
       _phase = QuizFileProcessPhase.idle;
       _bytes = null;
       _fileName = '';
       _job = null;
+      _summary = null;
+      _preview = const [];
       _note = null;
       _error = null;
+      _jobFailed = false;
       _uploadFraction = 0;
       _jobPercent = 0;
     });
@@ -501,9 +580,23 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
                           child: _SettingsCard(
                             generate: _generate,
                             questionCount: _questionCount,
-                            running: _running,
-                            onCountChanged: (count) =>
-                                setState(() => _questionCount = count),
+                            // Locked once a job is submitted, not only
+                            // while it runs: changing the count on the
+                            // done/background page would hand the
+                            // creator a requested count the job never
+                            // asked for. A failed attempt may still
+                            // change it before retrying.
+                            running: _running ||
+                                _phase == QuizFileProcessPhase.done ||
+                                _phase == QuizFileProcessPhase.background,
+                            onCountChanged: (count) {
+                              if (_running ||
+                                  _phase == QuizFileProcessPhase.done ||
+                                  _phase == QuizFileProcessPhase.background) {
+                                return;
+                              }
+                              setState(() => _questionCount = count);
+                            },
                           ),
                         ),
                         if (widget.onToggleAiTitle != null) ...[
@@ -589,39 +682,86 @@ class _QuizFileProcessScreenState extends State<QuizFileProcessScreen> {
 
 typedef _JobSummary = ({int usable, int essays, int needsReview, int unusable});
 
-/// The same usability rule the creator applies when the job lands, so the
-/// summary on this page never promises questions the draft will drop.
+/// Whether one returned question will land in the draft: the creator
+/// keeps a titled essay, or a titled question with at least two
+/// non-blank options, and drops the rest.
+bool _isUsableQuestion(Map<String, dynamic> raw) {
+  if ((raw['text'] ?? raw['question'] ?? '').toString().trim().isEmpty) {
+    return false;
+  }
+  if ((raw['type'] ?? '').toString().toLowerCase() == 'essay') return true;
+  final rawOptions = raw['options'];
+  if (rawOptions is! List) return false;
+  return rawOptions.where((item) => item.toString().trim().isNotEmpty).length >=
+      2;
+}
+
+/// The same usability and answer-key rule the creator applies when the
+/// job lands, so the summary on this page never promises questions the
+/// draft will drop, nor flags a key the draft resolves (or clears one
+/// it flags). The key counts raw option positions, blanks included; it
+/// may arrive as `correct_index` or as answer text alone; a key on a
+/// blank slot, past the options the card shows (8, or 2 for true/false),
+/// or naming something that is not صح/خطأ on a true/false question is
+/// unresolved however tidy its number looks.
 _JobSummary _summarizeJob(ExtractionJob job) {
   var usable = 0;
   var essays = 0;
   var needsReview = 0;
   var unusable = 0;
   for (final raw in job.questions.take(200)) {
-    final text = (raw['text'] ?? raw['question'] ?? '').toString().trim();
-    if (text.isEmpty) {
-      unusable++;
-      continue;
-    }
-    if ((raw['type'] ?? '').toString().toLowerCase() == 'essay') {
-      usable++;
-      essays++;
-      continue;
-    }
-    final rawOptions = raw['options'];
-    final options = rawOptions is List
-        ? rawOptions
-            .map((item) => item.toString().trim())
-            .where((item) => item.isNotEmpty)
-            .length
-        : 0;
-    if (options < 2) {
+    if (!_isUsableQuestion(raw)) {
       unusable++;
       continue;
     }
     usable++;
+    final type = (raw['type'] ?? '').toString().toLowerCase();
+    if (type == 'essay') {
+      essays++;
+      continue;
+    }
+    final rawOptions = raw['options'];
+    final rawTexts = rawOptions is List
+        ? rawOptions.map((item) => item.toString().trim()).toList()
+        : const <String>[];
+    final options = rawTexts.where((item) => item.isNotEmpty).toList();
+    final rawKey = raw['correctIndex'] ?? raw['correct_index'];
     final key =
-        raw['correctIndex'] is num ? (raw['correctIndex'] as num).round() : -1;
-    if (key < 0 || key >= options) needsReview++;
+        rawKey is num ? rawKey.round() : int.tryParse('${rawKey ?? ''}') ?? -1;
+    final answerText =
+        (raw['correctAnswer'] ?? raw['correct_answer'] ?? '').toString().trim();
+    final cap = type == 'tf' ? 2 : 8;
+    // Where the keyed option sits once blanks are compacted out; past
+    // the shown cap the creator flags it even when the raw position
+    // names a real option.
+    var compactedKey = -1;
+    if (key >= 0 && key < rawTexts.length && rawTexts[key].isNotEmpty) {
+      compactedKey = rawTexts.take(key).where((item) => item.isNotEmpty).length;
+    }
+    final keyResolves = compactedKey >= 0 &&
+        compactedKey < cap &&
+        (answerText.isEmpty || rawTexts[key] == answerText);
+    // A true/false card always shows صح/خطأ (the creator synthesises
+    // the pair when the file's options are something else), so naming
+    // one of them resolves there even if the file never listed it.
+    final answerResolves = answerText.isNotEmpty &&
+        (type == 'tf'
+            ? answerText == 'صح' || answerText == 'خطأ'
+            : options.take(cap).contains(answerText));
+    var resolved = keyResolves || answerResolves;
+    if (type == 'tf') {
+      final marked = key >= 0 && key < rawTexts.length ? rawTexts[key] : '';
+      final named = answerText.isNotEmpty ? answerText : marked;
+      final namedLower = named.toLowerCase();
+      if (named.isNotEmpty &&
+          named != 'صح' &&
+          named != 'خطأ' &&
+          namedLower != 'true' &&
+          namedLower != 'false') {
+        resolved = false;
+      }
+    }
+    if (!resolved) needsReview++;
   }
   return (
     usable: usable,

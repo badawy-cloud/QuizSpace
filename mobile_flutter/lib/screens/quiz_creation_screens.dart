@@ -405,7 +405,10 @@ class _RunningFileCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final percent = (progress.clamp(0.0, 1.0) * 100).round();
+    // A non-finite fraction (a zero-byte total upstream) must not take
+    // the chooser down with it.
+    final percent =
+        progress.isFinite ? (progress.clamp(0.0, 1.0) * 100).round() : 0;
     return QsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -646,7 +649,23 @@ class _AiSourceScreenFrame extends StatefulWidget {
 class _AiSourceScreenFrameState extends State<_AiSourceScreenFrame> {
   late bool _aiTitleLocked = widget.aiTitleLocked;
 
+  /// The result leaves this page exactly once. A duplicate or late
+  /// generation callback after the first pop (or after the maker
+  /// backed out and another route is current) must not pop whatever
+  /// route happens to be on top then.
+  bool _handedBack = false;
+
   bool get _lockedNow => widget.readAiTitleLocked?.call() ?? _aiTitleLocked;
+
+  void _handBack(GeneratedQuizResult result, String sourceLabel) {
+    if (_handedBack || !mounted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
+    _handedBack = true;
+    Navigator.of(context).pop<QuizAiGenerationResult>((
+      result: result,
+      sourceLabel: sourceLabel,
+    ));
+  }
 
   void _toggleAiTitle() {
     widget.onToggleAiTitle?.call();
@@ -698,11 +717,7 @@ class _AiSourceScreenFrameState extends State<_AiSourceScreenFrame> {
                         source: widget.source,
                         generator: widget.generator,
                         draft: widget.draft,
-                        onGenerated: (result, sourceLabel) =>
-                            Navigator.of(context).pop<QuizAiGenerationResult>((
-                          result: result,
-                          sourceLabel: sourceLabel,
-                        )),
+                        onGenerated: _handBack,
                       ),
                     ),
                     if (widget.onToggleAiTitle != null) ...[

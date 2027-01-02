@@ -58,8 +58,20 @@ class ExtractionJobStore {
   String attemptKeyFor(String memberId) =>
       '$attemptKeyPrefix${memberId.trim().isEmpty ? 'local' : memberId.trim()}';
 
+  /// A stored field as text, or '' for a container: `{"id": {...}}` must
+  /// not read back as the literal string `"{...}"` posing as a job id.
+  static String _scalarText(Object? value) {
+    if (value is String) return value;
+    if (value is num && value.isFinite) return value.toString();
+    return '';
+  }
+
   static bool _isExpired(Object? savedAtMs) {
-    if (savedAtMs is! num || savedAtMs <= 0) return true;
+    // NaN fails every comparison below, so without the finiteness check
+    // a NaN stamp read as fresh forever.
+    if (savedAtMs is! num || !savedAtMs.isFinite || savedAtMs <= 0) {
+      return true;
+    }
     final ageMs = DateTime.now().millisecondsSinceEpoch - savedAtMs;
     // A future stamp (clock wound back, hand-edited value) would
     // otherwise stay "fresh" for as long as it is ahead; its age
@@ -112,7 +124,12 @@ class ExtractionJobStore {
         keyFor(memberId),
         jsonEncode({
           'id': jobId.trim(),
-          'name': fileName,
+          // The name is a label, not identity: cap it (by runes, so a
+          // surrogate pair is never split) instead of letting an absurd
+          // name bloat the shared preferences file.
+          'name': fileName.runes.length > 255
+              ? String.fromCharCodes(fileName.runes.take(255))
+              : fileName,
           'mode': extractionMode == 'generate' ? 'generate' : 'literal',
           if (idempotencyKey.trim().isNotEmpty)
             'idempotency_key': idempotencyKey.trim(),
@@ -145,18 +162,18 @@ class ExtractionJobStore {
         await prefs.remove(keyFor(memberId));
         return null;
       }
-      final id = (decoded['id'] ?? '').toString().trim();
+      final id = _scalarText(decoded['id']).trim();
       if (id.isEmpty || _isExpired(decoded['saved_at_ms'])) {
         await prefs.remove(keyFor(memberId));
         return null;
       }
       return StoredExtractionJob(
         id: id,
-        fileName: (decoded['name'] ?? '').toString(),
-        extractionMode: (decoded['mode'] ?? '').toString() == 'generate'
+        fileName: _scalarText(decoded['name']),
+        extractionMode: _scalarText(decoded['mode']).trim() == 'generate'
             ? 'generate'
             : 'literal',
-        idempotencyKey: (decoded['idempotency_key'] ?? '').toString().trim(),
+        idempotencyKey: _scalarText(decoded['idempotency_key']).trim(),
       );
     } catch (_) {
       try {
@@ -183,10 +200,12 @@ class ExtractionJobStore {
         try {
           final decoded = jsonDecode(raw);
           final storedId =
-              decoded is Map ? (decoded['id'] ?? '').toString().trim() : '';
+              decoded is Map ? _scalarText(decoded['id']).trim() : '';
           if (storedId != jobId.trim()) return;
         } catch (_) {
-          return;
+          // A corrupt slot holds no resumable job, newer or otherwise;
+          // leaving it only re-fails on every opening. Fall through and
+          // delete it, as read() does.
         }
       }
       await prefs.remove(keyFor(memberId));
@@ -216,7 +235,14 @@ class ExtractionJobStore {
     required String fingerprint,
     required String candidate,
   }) async {
-    if (memberId.trim().isEmpty) return candidate;
+    // An empty fingerprint names no file: storing it would make every
+    // unnamed attempt share one key across different files. An empty
+    // candidate is not a key worth storing either.
+    if (memberId.trim().isEmpty ||
+        fingerprint.trim().isEmpty ||
+        candidate.trim().isEmpty) {
+      return candidate;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(attemptKeyFor(memberId));
@@ -224,9 +250,9 @@ class ExtractionJobStore {
         try {
           final decoded = jsonDecode(raw);
           if (decoded is Map &&
-              (decoded['fingerprint'] ?? '').toString() == fingerprint &&
+              _scalarText(decoded['fingerprint']) == fingerprint &&
               !_isExpired(decoded['saved_at_ms'])) {
-            final key = (decoded['key'] ?? '').toString().trim();
+            final key = _scalarText(decoded['key']).trim();
             if (key.isNotEmpty) return key;
           }
         } catch (_) {
@@ -272,7 +298,7 @@ class ExtractionJobStore {
       if (raw == null) return;
       final decoded = jsonDecode(raw);
       if (decoded is! Map ||
-          (decoded['key'] ?? '').toString().trim() != idempotencyKey.trim()) {
+          _scalarText(decoded['key']).trim() != idempotencyKey.trim()) {
         return;
       }
       await prefs.setString(
@@ -302,10 +328,10 @@ class ExtractionJobStore {
         try {
           final decoded = jsonDecode(raw);
           final bound =
-              decoded is Map ? (decoded['job_id'] ?? '').toString().trim() : '';
+              decoded is Map ? _scalarText(decoded['job_id']).trim() : '';
           if (bound != jobId.trim()) return;
         } catch (_) {
-          return;
+          // Corrupt attempt: nothing resumable to protect; delete below.
         }
       }
       await prefs.remove(attemptKeyFor(memberId));

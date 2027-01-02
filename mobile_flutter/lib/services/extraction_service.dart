@@ -76,36 +76,73 @@ class ExtractionJob {
   bool get isComplete => status == 'complete';
   bool get isFailed => status == 'error' || status == 'cancelled';
 
+  /// A scalar field as text, or null for a container: a malformed payload
+  /// carrying `{"id": {...}}` must read as no id, never as the string
+  /// `"{...}"` posing as a resumable job.
+  static String? _scalarText(Object? value) {
+    if (value is String) return value;
+    if (value is num && value.isFinite) return value.toString();
+    return null;
+  }
+
+  static int _progress(Object? value) {
+    // A string number is still a number; NaN/Infinity (which `.round()`
+    // throws on) and anything else read as no progress reported.
+    final parsed = value is num
+        ? value.toDouble()
+        : value is String
+            ? double.tryParse(value.trim())
+            : null;
+    if (parsed == null || !parsed.isFinite) return 0;
+    return parsed.round().clamp(0, 100);
+  }
+
+  static DateTime? _createdAt(Object? value) {
+    if (value is num && value.isFinite && value > 0) {
+      // Epoch milliseconds, the other shape a worker may send.
+      return DateTime.fromMillisecondsSinceEpoch(value.round(), isUtc: true);
+    }
+    final text = _scalarText(value);
+    return text == null ? null : DateTime.tryParse(text.trim());
+  }
+
   factory ExtractionJob.fromMap(Map<String, dynamic> map) {
     final quiz = map['quiz'];
     final quizMap = quiz is Map
-        ? Map<String, dynamic>.from(quiz)
+        ? <String, dynamic>{
+            for (final entry in quiz.entries)
+              if (entry.key is String) entry.key as String: entry.value,
+          }
         : const <String, dynamic>{};
     final rawQuestions = quizMap['questions'];
+    final status = (_scalarText(map['status']) ?? '').trim().toLowerCase();
     return ExtractionJob(
-      id: (map['id'] ?? '').toString(),
-      status: (map['status'] ?? 'pending').toString(),
-      progress: map['progressPercentage'] is num
-          ? (map['progressPercentage'] as num).round()
-          : 0,
-      message: map['progressMessage']?.toString(),
-      error: map['errorMessage']?.toString(),
-      title: quizMap['title']?.toString(),
-      fileName: map['sourceFileName']?.toString() ?? '',
-      createdAt: DateTime.tryParse((map['createdAt'] ?? '').toString()),
-      extractionMode: (map['extractionMode'] ?? '').toString() == 'generate'
-          ? 'generate'
-          : 'literal',
+      id: (_scalarText(map['id']) ?? '').trim(),
+      status: status.isEmpty ? 'pending' : status,
+      progress: _progress(map['progressPercentage']),
+      message: _scalarText(map['progressMessage']),
+      error: _scalarText(map['errorMessage']),
+      title: _scalarText(quizMap['title']),
+      fileName: _scalarText(map['sourceFileName']) ?? '',
+      createdAt: _createdAt(map['createdAt']),
+      extractionMode:
+          (_scalarText(map['extractionMode']) ?? '').trim().toLowerCase() ==
+                  'generate'
+              ? 'generate'
+              : 'literal',
       warnings: (map['warnings'] is List)
           ? (map['warnings'] as List)
-              .map((item) => item.toString())
+              .whereType<String>()
               .where((item) => item.trim().isNotEmpty)
               .toList(growable: false)
           : const <String>[],
       questions: rawQuestions is List
           ? rawQuestions
               .whereType<Map>()
-              .map((item) => Map<String, dynamic>.from(item))
+              .map((item) => <String, dynamic>{
+                    for (final entry in item.entries)
+                      if (entry.key is String) entry.key as String: entry.value,
+                  })
               .toList(growable: false)
           : const <Map<String, dynamic>>[],
     );
@@ -230,8 +267,11 @@ class ExtractionService {
       'idempotencyKey': idempotencyKey,
       'fileStoragePath': storagePath,
       'mimeType': mimeType,
-      'sourceFileName':
-          fileName.length > 255 ? fileName.substring(0, 255) : fileName,
+      // By runes, not code units: a substring cut can split a surrogate
+      // pair (an emoji in the name) and send a lone surrogate upstream.
+      'sourceFileName': fileName.runes.length > 255
+          ? String.fromCharCodes(fileName.runes.take(255))
+          : fileName,
       'extractionMode': mode,
       if (mode == 'generate' && requestedQuestionCount > 0)
         'requestedQuestionCount': requestedQuestionCount.clamp(1, 500),
@@ -262,7 +302,14 @@ class ExtractionService {
       hashB = ((hashB * 0x85ebca6b) ^ byte) & 0xffffffff;
     }
     final mode = extractionMode == 'generate' ? 'generate' : 'literal';
-    return '$mode|$requestedQuestionCount|${bytes.length}|'
+    // The count the request body will actually carry: literal sends none
+    // and generate clamps, so counts that produce the identical request
+    // must name the identical attempt — otherwise a retry whose count
+    // field merely drifted mints a second paid job for the same file.
+    final effectiveCount = mode == 'generate' && requestedQuestionCount > 0
+        ? requestedQuestionCount.clamp(1, 500)
+        : 0;
+    return '$mode|$effectiveCount|${bytes.length}|'
         '${hashA.toRadixString(16)}-${hashB.toRadixString(16)}|$fileName';
   }
 
@@ -395,6 +442,9 @@ class ExtractionService {
         memberId: owner, idempotencyKey: idempotencyKey, jobId: job.id);
     // The id is handed back before anything else can go wrong, so the screen can
     // write it down: from here the job exists on the worker and outlives the app.
+    // But not across an account switch during the saves above: the screen
+    // would write this job down under whoever holds the phone now.
+    _ensureSameOwner(owner);
     onCreated?.call(job);
     onJob(job);
     return watch(job: job, onJob: onJob);
@@ -431,7 +481,12 @@ class ExtractionService {
     _ensureSameOwner(owner);
     var current = job;
     var refreshedToken = false;
-    var backoff = pollInterval;
+    // A zero/negative interval would poll in a tight loop against the
+    // worker for the whole budget.
+    final baseInterval = pollInterval <= Duration.zero
+        ? const Duration(seconds: 3)
+        : pollInterval;
+    var backoff = baseInterval;
     final deadline = DateTime.now().add(budget);
     while (!current.isComplete && !current.isFailed) {
       final remaining = deadline.difference(DateTime.now());
@@ -466,7 +521,11 @@ class ExtractionService {
         }
         continue;
       }
-      backoff = pollInterval;
+      backoff = baseInterval;
+      // The fetch ran on the captured owner's token; if the account
+      // switched while it was in flight, its questions must not be
+      // handed to the screen the new holder is looking at.
+      _ensureSameOwner(owner);
       onJob(current);
     }
     _ensureSameOwner(owner);
@@ -504,7 +563,17 @@ class ExtractionService {
     final map = polled['job'] is Map
         ? Map<String, dynamic>.from(polled['job'] as Map)
         : polled;
-    return ExtractionJob.fromMap(map);
+    final job = ExtractionJob.fromMap(map);
+    // A reply that names no job — or a different one — is a truncated or
+    // crossed answer, not this job still running. Reading it as a pending
+    // job with an empty id made the watch poll `/extraction-jobs/` until
+    // its budget died and then report a still-running job with no id.
+    if (job.id.isEmpty || job.id != jobId.trim()) {
+      throw const MobileSessionException(
+          'وصل رد غير مكتمل من خدمة الاستخراج. حاول مرة أخرى.',
+          transient: true);
+    }
+    return job;
   }
 
   /// The member's unfinished jobs, newest first, as the worker reports them.
@@ -518,10 +587,13 @@ class ExtractionService {
     _ensureSameOwner(owner);
     final raw = payload['jobs'];
     if (raw is! List) return const <ExtractionJob>[];
+    // One entry per job id, first (newest) wins: a duplicated row would
+    // offer the same job twice and resume it under two list keys.
+    final seen = <String>{};
     return raw
         .whereType<Map>()
         .map((item) => ExtractionJob.fromMap(Map<String, dynamic>.from(item)))
-        .where((job) => job.id.isNotEmpty)
+        .where((job) => job.id.isNotEmpty && seen.add(job.id))
         .toList(growable: false);
   }
 

@@ -25,6 +25,36 @@ import 'profile_screen.dart'
         ProfileImageRules,
         shrinkProfileImagePng;
 
+/// Arabic-Indic (٠١٢٣) and Eastern Arabic (۰۱۲۳) digits as the Western
+/// digits every parse in this screen reads. An Arabic keyboard's
+/// number row produces the former, and a digits-only formatter used
+/// to swallow those keystrokes whole, leaving the time limit
+/// untypeable.
+@visibleForTesting
+String normalizeCreatorDigits(String input) =>
+    String.fromCharCodes(input.runes.map((rune) {
+      if (rune >= 0x660 && rune <= 0x669) return 0x30 + rune - 0x660;
+      if (rune >= 0x6F0 && rune <= 0x6F9) return 0x30 + rune - 0x6F0;
+      return rune;
+    }));
+
+/// Digits only for the time limit, in either digit script: Arabic
+/// digits are converted as typed instead of rejected, anything else
+/// is dropped, and the cursor stays after the digits it followed.
+@visibleForTesting
+final TextInputFormatter creatorDigitsFormatter =
+    TextInputFormatter.withFunction((oldValue, newValue) {
+  final normalized = normalizeCreatorDigits(newValue.text);
+  final digits = normalized.replaceAll(RegExp(r'[^0-9]'), '');
+  final cursor = newValue.selection.baseOffset.clamp(0, normalized.length);
+  final digitsBeforeCursor =
+      normalized.substring(0, cursor).replaceAll(RegExp(r'[^0-9]'), '').length;
+  return TextEditingValue(
+    text: digits,
+    selection: TextSelection.collapsed(offset: digitsBeforeCursor),
+  );
+});
+
 /// One question being edited in the creator. The type is the web's
 /// (`mcq` | `tf` | `essay`); an essay carries a model answer instead of
 /// options, and publishes in the web shape so the private-key trigger
@@ -89,7 +119,21 @@ class QuizQuestionDraft {
   /// leaving it pointing at whatever now sits in its old slot.
   void setType(String value) {
     if (value == type) return;
-    if (value == 'tf') {
+    if (value == 'tf' && type == 'essay' && _stashedOptions != null) {
+      // Back to صح/خطأ through an essay detour: the options still hold
+      // the صح/خطأ pair and the stash still holds the MCQ they replaced.
+      // Re-stashing here would overwrite the maker's MCQ options with
+      // صح/خطأ and lose them for good.
+      while (options.length < 2) {
+        options.add(TextEditingController());
+      }
+      options[0].text = 'صح';
+      options[1].text = 'خطأ';
+      if (correctIndex < 0 || correctIndex > 1) {
+        correctIndex = 0;
+        keyNeedsReview = true;
+      }
+    } else if (value == 'tf') {
       _stashedOptions = options.map((option) => option.text).toList();
       _stashedCorrectIndex = correctIndex;
       final marked = correctIndex >= 0 && correctIndex < options.length
@@ -113,7 +157,10 @@ class QuizQuestionDraft {
         correctIndex = 0;
         keyNeedsReview = marked.isNotEmpty;
       }
-    } else if (value == 'mcq' && type == 'tf') {
+    } else if (value == 'mcq' &&
+        (type == 'tf' || (type == 'essay' && _stashedOptions != null))) {
+      // From صح/خطأ directly, or through an essay detour that kept the
+      // stash: either way the MCQ options come back exactly as left.
       final stashed = _stashedOptions;
       if (stashed != null) {
         while (options.length < stashed.length) {
@@ -146,7 +193,7 @@ class QuizQuestionDraft {
     // A true/false question carries exactly two options; extra filled
     // slots left over from switching an MCQ to صح/خطأ are not sent (the
     // server refuses a TF with more, in words that named no cause).
-    if (type == 'tf') return 2;
+    if (type == 'tf') return options.length < 2 ? options.length : 2;
     var kept = options.length;
     while (kept > 2 && options[kept - 1].text.trim().isEmpty) {
       kept--;
@@ -164,6 +211,9 @@ class QuizQuestionDraft {
     if (isEssay) return true;
     if (keyNeedsReview) return false;
     final kept = keptOptionCount;
+    // The server carries 2–8 options; a one-option question is not a
+    // choice at all, however filled that option is.
+    if (kept < 2) return false;
     if (correctIndex < 0 || correctIndex >= kept) return false;
     final texts = options
         .take(kept)
@@ -208,7 +258,10 @@ class QuizQuestionDraft {
       final texts = options
           .take(kept)
           .map((option) => option.text.trim())
-          .toList(growable: false);
+          .toList();
+      // A draft with no option controllers at all still has to
+      // autosave without throwing on an empty clamp range.
+      if (texts.isEmpty) texts.add('');
       final key = correctIndex.clamp(0, texts.length - 1);
       return {
         if (questionId != null && questionId!.isNotEmpty) 'id': questionId!,
@@ -248,6 +301,28 @@ class QuizQuestionDraft {
     };
   }
 
+  /// A stored answer position, or null when it carries no usable
+  /// number. A NaN/Infinity double (a hand-built or AI-supplied map
+  /// can carry one even though JSON cannot) used to throw on round()
+  /// and take the whole landing down with it.
+  static int? _parseStoredIndex(Object? raw) {
+    if (raw is num) return raw.isFinite ? raw.round() : null;
+    if (raw is String) return int.tryParse(raw.trim());
+    return null;
+  }
+
+  /// A stored text field as text. Null is empty — never the literal
+  /// string "null" standing as a filled option — and a nested map
+  /// contributes its own text/label instead of its Dart spelling.
+  static String _storedText(Object? raw) {
+    if (raw == null) return '';
+    if (raw is Map) {
+      return _storedText(raw['text'] ?? raw['label'] ?? raw['value']);
+    }
+    if (raw is List) return '';
+    return raw.toString().trim();
+  }
+
   /// A draft from a stored/wire question map (edit draft, extraction, AI,
   /// local autosave), whatever key spelling it arrived with.
   factory QuizQuestionDraft.fromMap(Map<String, dynamic> map) {
@@ -264,7 +339,7 @@ class QuizQuestionDraft {
     final rawTexts = <String>[];
     if (rawOptions is List) {
       for (var index = 0; index < rawOptions.length; index++) {
-        final text = rawOptions[index].toString().trim();
+        final text = _storedText(rawOptions[index]);
         rawTexts.add(text);
         if (text.isEmpty) continue;
         options.add(text);
@@ -272,13 +347,9 @@ class QuizQuestionDraft {
       }
     }
     final rawIndexEarly = map['correctIndex'] ?? map['correct_index'];
-    final parsedEarly = rawIndexEarly is num
-        ? rawIndexEarly.round()
-        : int.tryParse('${rawIndexEarly ?? ''}');
+    final parsedEarly = _parseStoredIndex(rawIndexEarly);
     final answerEarly =
-        (map['correctAnswer'] ?? map['correct_answer'] ?? '')
-            .toString()
-            .trim();
+        _storedText(map['correctAnswer'] ?? map['correct_answer']);
     // A key marked on a blank slot is the maker's own mark: compacting
     // the blank out would move the key to a filled option they never
     // chose. Keep the slots, blank included, and flag it for review.
@@ -300,21 +371,23 @@ class QuizQuestionDraft {
     // Filled options past what the card can show are counted, not
     // silently cut: the landing discloses them.
     final visibleCap = type == 'tf' ? 2 : 8;
-    if (!keyOnBlank && options.length > visibleCap) {
+    if (keyOnBlank) {
+      // Slots past what the card shows are cut here too; count them
+      // so the landing discloses the cut like any other.
+      if (rawTexts.length > visibleCap) {
+        draft.droppedOptionCount = rawTexts.length - visibleCap;
+      }
+    } else if (options.length > visibleCap) {
       draft.droppedOptionCount = options.length - visibleCap;
     }
-    final id = (map['id'] ?? '').toString().trim();
+    final id = _storedText(map['id']);
     draft.questionId = id.isEmpty ? null : id;
-    draft.question.text =
-        (map['text'] ?? map['question'] ?? '').toString().trim();
-    draft.explanation.text = (map['explanation'] ?? '').toString().trim();
-    draft.imageUrl =
-        (map['imageUrl'] ?? map['image_url'] ?? '').toString().trim();
+    draft.question.text = _storedText(map['text'] ?? map['question']);
+    draft.explanation.text = _storedText(map['explanation']);
+    draft.imageUrl = _storedText(map['imageUrl'] ?? map['image_url']);
     if (type == 'essay') {
       draft.modelAnswer.text =
-          (map['correctAnswer'] ?? map['correct_answer'] ?? '')
-              .toString()
-              .trim();
+          _storedText(map['correctAnswer'] ?? map['correct_answer']);
       return draft;
     }
     if (keyOnBlank) {
@@ -334,12 +407,9 @@ class QuizQuestionDraft {
       draft.options[1].text = 'خطأ';
     }
     final rawIndex = map['correctIndex'] ?? map['correct_index'];
-    final parsedIndex =
-        rawIndex is num ? rawIndex.round() : int.tryParse('${rawIndex ?? ''}');
+    final parsedIndex = _parseStoredIndex(rawIndex);
     final answer =
-        (map['correctAnswer'] ?? map['correct_answer'] ?? '')
-            .toString()
-            .trim();
+        _storedText(map['correctAnswer'] ?? map['correct_answer']);
     if (type == 'tf') {
       // A true/false question is صح/خطأ and nothing else: extra options
       // are counted above, and a key naming one of them — or any text
@@ -364,7 +434,14 @@ class QuizQuestionDraft {
         draft.correctIndex = draft.options[0].text == 'خطأ' ? 0 : 1;
       } else {
         draft.correctIndex = 0;
-        if (named.isNotEmpty || lower.isNotEmpty) {
+        // No key at all, a key naming neither صح nor خطأ, or a stored
+        // position past the options: none of these may publish as a
+        // silent صح the maker never marked.
+        if (named.isNotEmpty ||
+            lower.isNotEmpty ||
+            parsedIndex == null ||
+            parsedIndex < 0 ||
+            parsedIndex >= rawTexts.length) {
           draft.keyNeedsReview = true;
         }
       }
@@ -391,6 +468,17 @@ class QuizQuestionDraft {
       // The key sat on an option past the eight the card shows. It
       // cannot stay pointing off the end of the list.
       draft.correctIndex = 0;
+      draft.keyNeedsReview = true;
+    }
+    if (byPosition < 0 && byAnswer < 0) {
+      // No stored key, an unusable one (NaN, text, past the options),
+      // or an answer naming no option here: option one is only a
+      // placeholder until the maker marks the key — never a silent
+      // publishable answer nobody chose.
+      draft.keyNeedsReview = true;
+    } else if (answer.isNotEmpty && byAnswer < 0) {
+      // The stored answer names no option the card shows, so the
+      // position it disagrees with cannot be trusted on its own.
       draft.keyNeedsReview = true;
     }
     return draft;
@@ -1148,6 +1236,10 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     _autosaveTimer?.cancel();
     _autosaveTimer = Timer(const Duration(milliseconds: 800), () {
       if (!mounted || epoch != _draftEpoch) return;
+      // The account changed inside the debounce window: the snapshot
+      // now on screen is not the captured account's to store, and
+      // writing it under their id would hand them this draft.
+      if (_memberChanged(memberId)) return;
       final snapshot = _draftSnapshot();
       if (snapshot == null || memberId.isEmpty) return;
       unawaited(_enqueueDraftSave(snapshot, memberId));
@@ -1165,7 +1257,13 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     });
     try {
       final draft = await widget.repository.loadQuizEditDraft(quizId);
-      if (!mounted || _memberChanged(token.memberId)) return;
+      if (!mounted) return;
+      if (_memberChanged(token.memberId)) {
+        // Another account stands here now: their draft must not land,
+        // but the loading lock must not strand this screen either.
+        setState(() => _loadingDraft = false);
+        return;
+      }
       final drafts = <QuizQuestionDraft>[];
       var missingKeys = 0;
       for (final question in draft.questions) {
@@ -1230,6 +1328,10 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       }
     } catch (error) {
       if (!mounted) return;
+      if (_memberChanged(token.memberId)) {
+        setState(() => _loadingDraft = false);
+        return;
+      }
       final message = error is MobileSessionException
           ? error.message
           : 'تعذر فتح الاختبار للتعديل. حاول مرة أخرى.';
@@ -1326,9 +1428,14 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
     final token = _token();
     final editingId = _editingQuizId;
     final classroomId = widget.classroomId;
-    final title = _titleController.text;
-    final description = _descriptionController.text;
-    final category = _categoryController.text;
+    // Question texts publish trimmed (toMap); the quiz's own fields
+    // publish the same way instead of carrying the maker's stray
+    // spaces onto the card, and a cleared category falls back to
+    // the default the restore path already assumes.
+    final title = _titleController.text.trim();
+    final description = _descriptionController.text.trim();
+    final trimmedCategory = _categoryController.text.trim();
+    final category = trimmedCategory.isEmpty ? 'عام' : trimmedCategory;
     final essayGradingMode = _essayGradingMode;
     final coverUrl = _coverUrl;
     final questions = _questions.map((item) => item.toMap()).toList();
@@ -1952,7 +2059,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       final text = (raw['text'] ?? raw['question'] ?? '').toString().trim();
       final rawOptions = raw['options'];
       final rawTexts = rawOptions is List
-          ? rawOptions.map((item) => item.toString().trim()).toList()
+          ? rawOptions.map(QuizQuestionDraft._storedText).toList()
           : const <String>[];
       final options =
           rawTexts.where((item) => item.isNotEmpty).toList(growable: false);
@@ -1975,9 +2082,7 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
       final draft = QuizQuestionDraft.fromMap(Map<String, dynamic>.from(raw));
       droppedOptions += draft.droppedOptionCount;
       final rawKey = raw['correctIndex'] ?? raw['correct_index'];
-      final key = rawKey is num
-          ? rawKey.round()
-          : int.tryParse('${rawKey ?? ''}') ?? -1;
+      final key = QuizQuestionDraft._parseStoredIndex(rawKey) ?? -1;
       // The key counts raw positions, blanks included: a key on a
       // blank slot, or past the options the card shows, is not
       // resolved just because its number fits the compacted list.
@@ -2510,7 +2615,11 @@ class _QuizCreatorScreenState extends State<QuizCreatorScreen> {
   }
 
   void _removeQuestion(int index) {
-    if (_questions.length == 1) return;
+    // A stale index (a second tap queued before the rebuild) must
+    // not throw past the end of the shortened list.
+    if (_questions.length == 1 || index < 0 || index >= _questions.length) {
+      return;
+    }
     final item = _questions.removeAt(index);
     item.dispose();
     setState(() {});
@@ -4712,7 +4821,7 @@ class _SettingsStep extends StatelessWidget {
                   TextFormField(
                     controller: form.timeLimitController,
                     keyboardType: TextInputType.number,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    inputFormatters: [creatorDigitsFormatter],
                     decoration: const InputDecoration(
                       labelText: 'الحد الزمني بالدقائق (0 يعني مفتوح)',
                       prefixIcon: Icon(Icons.timer_outlined),

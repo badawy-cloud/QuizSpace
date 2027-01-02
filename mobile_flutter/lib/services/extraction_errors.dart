@@ -48,7 +48,8 @@ class PdfTextLayerRejection {
     if (!text.startsWith('$pdfTextLayerRejectedCode|')) return null;
     final parts = text.split('|');
     final reader = parts.length > 1 ? parts[1].trim() : '';
-    final chars = parts.length > 2 ? int.tryParse(parts[2].trim()) ?? 0 : 0;
+    final parsed = parts.length > 2 ? double.tryParse(parts[2].trim()) : null;
+    final chars = parsed == null || !parsed.isFinite ? 0 : parsed.round();
     return PdfTextLayerRejection(reader: reader, chars: chars < 0 ? 0 : chars);
   }
 
@@ -61,22 +62,31 @@ class PdfTextLayerRejection {
     }
     if (decoded is! Map) return null;
     final map = decoded;
-    final code = (map['code'] ?? map['error'] ?? map['error_code'] ?? '')
-        .toString()
-        .trim();
+    String scalarText(Object? value) => value is String
+        ? value
+        : value is num && value.isFinite
+            ? value.toString()
+            : '';
+    final code =
+        scalarText(map['code'] ?? map['error'] ?? map['error_code']).trim();
     if (code != pdfTextLayerRejectedCode) return null;
-    final reader = (map['reader'] ?? '').toString().trim();
+    final reader = scalarText(map['reader']).trim();
     final rawChars = map['chars'];
-    final chars = rawChars is num
-        ? rawChars.round()
-        : int.tryParse('${rawChars ?? ''}') ?? 0;
+    // NaN/Infinity would make `.round()` throw inside an error path;
+    // a string count ("13890", "13890.0") is still a count.
+    final parsedChars = rawChars is num
+        ? rawChars.toDouble()
+        : double.tryParse(scalarText(rawChars).trim());
+    final chars =
+        parsedChars == null || !parsedChars.isFinite ? 0 : parsedChars.round();
     // The sentence is the part a member reads. It is taken only when it is
     // written in Arabic; an English-only payload leaves the app to say it its
     // own way.
     var arabic = '';
     final message = map['message'];
     if (message is Map) {
-      final ar = (message['ar'] ?? '').toString().trim();
+      final arValue = message['ar'];
+      final ar = arValue is String ? arValue.trim() : '';
       if (ar.isNotEmpty) arabic = ar;
     } else if (message is String) {
       arabic = message.trim();
