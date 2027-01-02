@@ -77,6 +77,7 @@ class _StubRepository extends QuizSpaceRepository {
     required int score,
     required int hintsUsed,
     required int wrongAttempts,
+    String? expectedUid,
   }) async {
     clearedStages.add(stage);
     // The one unified payout: coins, XP and stars from the clear itself.
@@ -91,7 +92,7 @@ class _StubRepository extends QuizSpaceRepository {
   }
 
   @override
-  Future<MiniGamePlay> claimMiniGamePlay({required String game, required int score}) async {
+  Future<MiniGamePlay> claimMiniGamePlay({required String game, required int score, GameRunTicket? ticket}) async {
     plays += 1;
     return const MiniGamePlay(
         ok: true,
@@ -105,7 +106,7 @@ class _StubRepository extends QuizSpaceRepository {
 
   @override
   Future<Map<String, dynamic>> awardGameStars(
-      {required String game, required int level, required int stars}) async {
+      {required String game, required int level, required int stars, GameRunTicket? ticket}) async {
     starsAwards += 1;
     return {'stars_awarded': stars, 'total_stars': 42};
   }
