@@ -23,10 +23,15 @@ enum AppIconVariant {
 
   String get previewAsset => 'assets/app_icons/icon_$id.png';
 
-  static AppIconVariant fromId(String? id) => values.firstWhere(
-        (variant) => variant.id == id,
-        orElse: () => AppIconVariant.defaultIcon,
-      );
+  /// Tolerant like the other stored choices: case and padding from
+  /// another writer must not read as the default icon.
+  static AppIconVariant fromId(String? id) {
+    final normalized = id?.trim().toLowerCase();
+    return values.firstWhere(
+      (variant) => variant.id == normalized,
+      orElse: () => AppIconVariant.defaultIcon,
+    );
+  }
 }
 
 /// Which icon a date calls for, when the automatic mode is on.
@@ -136,8 +141,12 @@ class AppIconService {
       // 'false' by another writer.
       return switch (prefs.get(_autoKey)) {
         final bool value => value,
-        'false' => false,
-        'true' => true,
+        final String value => switch (value.trim().toLowerCase()) {
+            'false' || '0' => false,
+            'true' || '1' => true,
+            _ => true,
+          },
+        final int value => value != 0,
         _ => true,
       };
     } catch (_) {
@@ -158,9 +167,17 @@ class AppIconService {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.get(_pendingKey) == null) return;
-      await prefs.setString(_pendingKey, variant.id);
-      await _channel
+      // Native first, record second, and only on acceptance: recording
+      // first left the key claiming the pending switch already held
+      // [variant] when the channel refused or threw, so nothing ever
+      // re-pointed the still-queued automatic switch and it landed
+      // over the manual choice on exit. A stale key after a successful
+      // re-point only costs one harmless re-point later.
+      final accepted = await _channel
           .invokeMethod<bool>('setAutoIcon', {'variant': variant.id});
+      if (accepted == true) {
+        await prefs.setString(_pendingKey, variant.id);
+      }
     } catch (_) {}
   }
 
@@ -173,8 +190,10 @@ class AppIconService {
       // An id this build does not know is not the default icon; claiming
       // it was made the automatic switch «correct» a variant it could
       // not even name. Fall back to the remembered choice instead.
-      if (id != null && AppIconVariant.values.any((variant) => variant.id == id)) {
-        return AppIconVariant.fromId(id);
+      final normalized = id?.trim().toLowerCase();
+      if (normalized != null &&
+          AppIconVariant.values.any((variant) => variant.id == normalized)) {
+        return AppIconVariant.fromId(normalized);
       }
     } catch (_) {
       // Fall through to the remembered choice.
@@ -264,7 +283,23 @@ class AppIconService {
   Future<void> applyAutoOnLaunch({DateTime? today}) =>
       _serialized(() async {
         try {
-          if (!await autoEnabled()) return;
+          if (!await autoEnabled()) {
+            // Heal a re-point that failed last session: the deferred
+            // automatic switch may still be queued natively over the
+            // manual choice, and with automatic mode off nothing else
+            // would ever re-point it before it lands on exit.
+            try {
+              final prefs = await SharedPreferences.getInstance();
+              final pending = prefs.get(_pendingKey);
+              if (pending != null) {
+                final current = await currentVariant();
+                if (pending != current.id) {
+                  await _repointPending(current);
+                }
+              }
+            } catch (_) {}
+            return;
+          }
           final wanted =
               AppIconSchedule.variantForDate(today ?? DateTime.now());
           if (wanted == await currentVariant()) {

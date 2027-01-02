@@ -52,7 +52,7 @@ class AppUpdateInfo {
         tagName: row.tag,
         apkUrl: row.apkUrl,
         checksumUrl: row.checksumUrl,
-        releaseUrl: row.releaseUrl,
+        releaseUrl: trustedReleasePageUrl(row.releaseUrl),
         notes: row.notes,
         buildNumber: row.run,
         mandatory: mandatory,
@@ -123,7 +123,8 @@ class AppUpdateInfo {
       tagName: tagName,
       apkUrl: apkUrl,
       checksumUrl: checksumUrl,
-      releaseUrl: json['html_url'] is String ? json['html_url'] as String : '',
+      releaseUrl: trustedReleasePageUrl(
+          json['html_url'] is String ? json['html_url'] as String : ''),
       notes: json['body'] is String ? json['body'] as String : '',
       buildNumber: run,
       versionCode: 3000000 + run,
@@ -134,6 +135,33 @@ class AppUpdateInfo {
     final match = RegExp(r'^native-uat-(\d+)$').firstMatch(tag.trim());
     return match == null ? null : int.tryParse(match.group(1)!);
   }
+}
+
+/// The release page URL that may be handed to the browser, or '' when the
+/// stored value is not this repository's own releases page. The APK and
+/// checksum URLs were allowlisted while this one was carried verbatim, so
+/// a compromised table row (or a tampered GitHub answer) could turn the
+/// card's «open the download page» door into any site — with credentials
+/// or a non-standard port dressing it up as github.com. Blank is safe:
+/// the card falls back to the allowlisted APK URL.
+String trustedReleasePageUrl(String rawUrl) {
+  final trimmed = rawUrl.trim();
+  if (RegExp(r'[\s\x00-\x1f\x7f]').hasMatch(trimmed)) return '';
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null ||
+      uri.scheme.toLowerCase() != 'https' ||
+      uri.host.toLowerCase() != 'github.com' ||
+      uri.userInfo.isNotEmpty ||
+      uri.fragment.isNotEmpty ||
+      (uri.hasPort && uri.port != 443)) {
+    return '';
+  }
+  final path = uri.path.toLowerCase();
+  if (path.contains('%2f') || path.contains('%5c') || path.contains('%00')) {
+    return '';
+  }
+  const prefix = '/badawy-cloud/quizspace/releases';
+  return (path == prefix || path.startsWith('$prefix/')) ? trimmed : '';
 }
 
 /// The usable assets of a GitHub release answer. A malformed `assets`
@@ -165,8 +193,12 @@ List<Map<String, dynamic>> releaseAssets(Map<String, dynamic> json) {
 /// unknown and identity falls back to package, signer, checksum and a
 /// code newer than the install.
 int? parseVersionCodeMarker(String body) {
+  // The marker must stand alone: `xversionCode: 3001013` is some other
+  // field, and `versionCode: 3001013abc` is a malformed value whose
+  // leading digits are not a code anybody published.
   final values = <String>{
-    for (final match in RegExp(r'versionCode:\s*(\d+)').allMatches(body))
+    for (final match in RegExp(r'(?<![A-Za-z])versionCode:\s*(\d+)(?![0-9A-Za-z])')
+        .allMatches(body))
       match.group(1)!,
   };
   if (values.length != 1) return null;
@@ -212,6 +244,9 @@ class UpdateCheckResult {
 String updateCheckReasonAr({int? statusCode, bool timedOut = false, bool offline = false}) {
   if (offline) return 'مفيش اتصال بالإنترنت، فمعرفناش نتحقق من التحديثات.';
   if (timedOut) return 'التحقق من التحديثات خد وقت طويل ووقف. جرّب تاني.';
+  if (statusCode == 429) {
+    return 'طلبات التحقق من التحديثات كتير دلوقتي والسيرفر وقّفها مؤقتًا (429). جرّب تاني بعد شوية.';
+  }
   if (statusCode == 401 || statusCode == 403) {
     return 'السيرفر رفض طلب التحقق من التحديثات ($statusCode). جرّب تاني بعد شوية.';
   }
@@ -261,6 +296,45 @@ String updateInstallErrorAr(String code) => switch (code) {
         'معرفناش نقرا حالة ملف التحديث على الجهاز دلوقتي. اضغط تثبيت تاني.',
       _ => 'تعذر بدء تثبيت التحديث. جرّب تاني.',
     };
+
+/// GETs [url], following at most five redirects by hand so every hop
+/// stays on https. `HttpClient`'s built-in following would happily take
+/// a trusted checksum URL's redirect down to plain http — or to any host
+/// at all — so the allowlist checked the first URL while the bytes came
+/// from somewhere never checked. GitHub's own redirect to its asset CDN
+/// is https and keeps working; a downgrade or a redirect loop fails as
+/// an [HttpException] instead of being followed.
+Future<HttpClientResponse> getWithHttpsRedirects(
+  HttpClient client,
+  Uri url, {
+  Map<String, String> headers = const {},
+  Duration timeout = const Duration(seconds: 10),
+}) async {
+  var current = url;
+  for (var hop = 0;; hop++) {
+    if (current.scheme.toLowerCase() != 'https') {
+      throw const HttpException('Refused non-https update request');
+    }
+    final request = await client.getUrl(current).timeout(timeout);
+    request.followRedirects = false;
+    headers.forEach(request.headers.set);
+    final response = await request.close().timeout(timeout);
+    if (!const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
+      return response;
+    }
+    final location = response.headers.value(HttpHeaders.locationHeader);
+    // The redirect body is never read; cancelling closes that connection
+    // instead of draining a body nobody asked for.
+    await response.listen((_) {}).cancel();
+    if (location == null || location.trim().isEmpty) {
+      throw const HttpException('Update redirect without a location');
+    }
+    if (hop >= 5) {
+      throw const HttpException('Too many update redirects');
+    }
+    current = current.resolve(location.trim());
+  }
+}
 
 class AppUpdateService {
   // Native channel only: tags native-uat-<run>. The web wrapper's channel (mobile-vX.Y.Z)
@@ -369,9 +443,20 @@ class AppUpdateService {
   /// must not discard a forced update the device already knows about.
   Future<AppUpdateInfo?> cachedMandatoryUpdate() async {
     if (!Platform.isAndroid) return null;
-    final current = await currentVersionCode();
-    if (current < 3000000) return null;
-    return _cachedMandatory(current);
+    try {
+      // Capped and fail-soft like the check it backs up: this is the
+      // splash's fallback when its own wait ran out, so a hung platform
+      // or preferences read here must answer «nothing cached» instead
+      // of holding the splash past every timeout above it, and a throw
+      // must not escape past a caller expecting an answer.
+      final current =
+          await currentVersionCode().timeout(const Duration(seconds: 5));
+      if (current < 3000000) return null;
+      return await _cachedMandatory(current)
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<UpdateCheckResult> _checkNow(int current, int generation) async {
@@ -643,6 +728,15 @@ class AppUpdateService {
   static String _reasonOf(Object error) {
     if (error is TimeoutException) return updateCheckReasonAr(timedOut: true);
     if (error is SocketException) return updateCheckReasonAr(offline: true);
+    // A refused secure handshake (pinned CA mismatch, an intercepting
+    // proxy) is not «no internet» and not a generic failure: name it, or
+    // the member retries a connection that can never succeed as-is.
+    if (isPinnedTransportFailure(error)) {
+      return 'الاتصال الآمن بسيرفر التحديثات اتوقف، فمعرفناش نتحقق منها. حدّث التطبيق من صفحة الإصدارات الرسمية وجرّب تاني.';
+    }
+    if (error is HttpException) {
+      return 'سيرفر التحديثات قفل الاتصال قبل ما يرد. جرّب تاني بعد شوية.';
+    }
     if (error is FormatException) {
       return 'بيانات التحديثات اللي وصلت مش سليمة، فمعرفناش نتحقق منها. جرّب تاني.';
     }
@@ -1005,12 +1099,11 @@ class AppUpdateService {
     final httpClient =
         createPinnedHttpClient(userAgent: 'QuizSpace-Mobile-Updater');
     try {
-      final request = await httpClient
-          .getUrl(Uri.parse(url))
-          .timeout(const Duration(seconds: 10));
-      request.headers.set(HttpHeaders.acceptHeader, 'text/plain');
-      final response =
-          await request.close().timeout(const Duration(seconds: 10));
+      final response = await getWithHttpsRedirects(
+        httpClient,
+        Uri.parse(url),
+        headers: const {HttpHeaders.acceptHeader: 'text/plain'},
+      );
       if (response.statusCode != HttpStatus.ok) {
         throw StateError('CHECKSUM_FETCH_FAILED');
       }
@@ -1038,6 +1131,11 @@ class AppUpdateService {
   /// hazard, so reading stops and fails as malformed past the cap.
   Future<String> _readBodyCapped(HttpClientResponse response,
       {required int maxBytes}) async {
+    // A declared length already past the cap is refused before a byte is
+    // read; the streaming check below still guards a lying or absent one.
+    if (response.contentLength > maxBytes) {
+      throw const FormatException('Update response larger than expected');
+    }
     final bytes = <int>[];
     final deadline = DateTime.now().add(const Duration(seconds: 10));
     await for (final chunk in response.timeout(const Duration(seconds: 10))) {
@@ -1125,13 +1223,14 @@ class AppUpdateService {
     final httpClient =
         createPinnedHttpClient(userAgent: 'QuizSpace-Mobile-Updater');
     try {
-      final request = await httpClient
-          .getUrl(Uri.parse(url))
-          .timeout(const Duration(seconds: 5));
-      request.headers
-          .set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
-      final response =
-          await request.close().timeout(const Duration(seconds: 5));
+      final response = await getWithHttpsRedirects(
+        httpClient,
+        Uri.parse(url),
+        headers: const {
+          HttpHeaders.acceptHeader: 'application/vnd.github+json'
+        },
+        timeout: const Duration(seconds: 5),
+      );
       if (response.statusCode != HttpStatus.ok) {
         return (
           data: null,
@@ -1156,14 +1255,15 @@ class AppUpdateService {
     final httpClient =
         createPinnedHttpClient(userAgent: 'QuizSpace-Mobile-Updater');
     try {
-      final request = await httpClient
-          .getUrl(Uri.parse(url))
-          .timeout(const Duration(seconds: 5));
-      request.headers
-          .set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
-      request.headers.set('X-GitHub-Api-Version', '2022-11-28');
-      final response =
-          await request.close().timeout(const Duration(seconds: 5));
+      final response = await getWithHttpsRedirects(
+        httpClient,
+        Uri.parse(url),
+        headers: const {
+          HttpHeaders.acceptHeader: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        timeout: const Duration(seconds: 5),
+      );
       if (response.statusCode != HttpStatus.ok) {
         return (
           data: null,
@@ -1197,20 +1297,24 @@ class AppUpdateService {
 /// 3.4.12+12 is newer than 3.4.12+9. A leading `v` is not part of the
 /// version.
 int compareVersions(String left, String right) {
-  ({List<int> core, List<String> prerelease, int build}) parse(String raw) {
+  // BigInt throughout: a part past int64 (`99999999999999999999.0`) used
+  // to fail int.tryParse, collapse to 0, and make that release compare
+  // older than every install.
+  ({List<BigInt> core, List<String> prerelease, BigInt build}) parse(
+      String raw) {
     var version = raw.trim();
     if (version.length > 1 &&
         (version.startsWith('v') || version.startsWith('V')) &&
         RegExp(r'^\d').hasMatch(version.substring(1))) {
       version = version.substring(1);
     }
-    var build = 0;
+    var build = BigInt.zero;
     final plus = version.indexOf('+');
     if (plus >= 0) {
-      build = int.tryParse(
+      build = BigInt.tryParse(
               RegExp(r'^\d+').firstMatch(version.substring(plus + 1))?.group(0) ??
                   '') ??
-          0;
+          BigInt.zero;
       version = version.substring(0, plus);
     }
     var prerelease = const <String>[];
@@ -1227,9 +1331,9 @@ int compareVersions(String left, String right) {
     final core = version
         .split('.')
         .map((part) =>
-            int.tryParse(
+            BigInt.tryParse(
                 RegExp(r'^\d+').firstMatch(part.trim())?.group(0) ?? '') ??
-            0)
+            BigInt.zero)
         .toList(growable: false);
     return (core: core, prerelease: prerelease, build: build);
   }
@@ -1238,8 +1342,9 @@ int compareVersions(String left, String right) {
   final b = parse(right);
   final length = a.core.length > b.core.length ? a.core.length : b.core.length;
   for (var index = 0; index < length; index++) {
-    final comparison = (a.core.length > index ? a.core[index] : 0)
-        .compareTo(b.core.length > index ? b.core[index] : 0);
+    final comparison =
+        (a.core.length > index ? a.core[index] : BigInt.zero)
+            .compareTo(b.core.length > index ? b.core[index] : BigInt.zero);
     if (comparison != 0) return comparison;
   }
   if (a.prerelease.isEmpty != b.prerelease.isEmpty) {
@@ -1253,13 +1358,13 @@ int compareVersions(String left, String right) {
     if (index >= b.prerelease.length) return 1;
     final aPart = a.prerelease[index];
     final bPart = b.prerelease[index];
-    final aNum = int.tryParse(aPart);
-    final bNum = int.tryParse(bPart);
+    final aNum = BigInt.tryParse(aPart);
+    final bNum = BigInt.tryParse(bPart);
     final comparison = switch ((aNum, bNum)) {
-      (final int x, final int y) => x.compareTo(y),
+      (final BigInt x, final BigInt y) => x.compareTo(y),
       // Numeric identifiers sort before alphanumeric ones (semver).
-      (int _, null) => -1,
-      (null, int _) => 1,
+      (BigInt _, null) => -1,
+      (null, BigInt _) => 1,
       _ => aPart.compareTo(bPart),
     };
     if (comparison != 0) return comparison;

@@ -59,7 +59,14 @@ class ShorebirdPatchService {
   }
 
   Future<bool> _checkAndDownload() async {
-    if (!_updater.isAvailable) return false;
+    // Unavailable is «could not check», never «no patch waiting»: returning
+    // false here made the settings row report the member current on a
+    // build where Shorebird cannot answer at all — the same conflation
+    // the unavailable status below already refuses. Both callers handle
+    // the throw (the gate ignores it, settings says the check failed).
+    if (!_updater.isAvailable) {
+      throw StateError('PATCH_CHECK_UNAVAILABLE');
+    }
     var status = await _updater.checkForUpdate();
     // At most two downloads: a second, newer patch can appear while the
     // first downloads, but a status that stays outdated after that is a
@@ -91,11 +98,15 @@ class ShorebirdPatchService {
   Future<({bool known, int? number})> currentPatch() async {
     if (!_updater.isAvailable) return (known: false, number: null);
     try {
-      return (
-        known: true,
-        number:
-            (await _updater.readCurrentPatch().timeout(_readTimeout))?.number
-      );
+      final number =
+          (await _updater.readCurrentPatch().timeout(_readTimeout))?.number;
+      // Patch numbers start at 1; a zero or negative answer is a broken
+      // read, not a patch this boot is running, and settings must not
+      // present it as one.
+      if (number != null && number <= 0) {
+        return (known: false, number: null);
+      }
+      return (known: true, number: number);
     } catch (_) {
       return (known: false, number: null);
     }
@@ -106,7 +117,11 @@ class ShorebirdPatchService {
   Future<int?> nextPatchNumber() async {
     if (!_updater.isAvailable) return null;
     try {
-      return (await _updater.readNextPatch().timeout(_readTimeout))?.number;
+      final number =
+          (await _updater.readNextPatch().timeout(_readTimeout))?.number;
+      // As above: no real patch is numbered zero or below, and keying a
+      // dismissal to such a number would suppress a later real patch.
+      return (number != null && number > 0) ? number : null;
     } catch (_) {
       return null;
     }

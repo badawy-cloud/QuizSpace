@@ -42,13 +42,33 @@ Set<String> get _extraHosts => _extraHostsDefine
 /// Anything else — http, another repository, a lookalike subdomain, a URL
 /// with credentials or a non-standard port — is refused.
 bool isTrustedUpdateUrl(String rawUrl, {Set<String>? extraHosts}) {
-  final uri = Uri.tryParse(rawUrl.trim());
+  final trimmed = rawUrl.trim();
+  // Whitespace or control characters inside the URL (a stored row, a
+  // copy-paste) are refused rather than normalised differently by each
+  // consumer — Dart, DownloadManager and the browser do not all strip
+  // tabs/newlines from the same places.
+  if (RegExp(r'[\s\x00-\x1f\x7f]').hasMatch(trimmed)) return false;
+  final uri = Uri.tryParse(trimmed);
   if (uri == null ||
       uri.scheme.toLowerCase() != 'https' ||
-      uri.userInfo.isNotEmpty) {
+      uri.userInfo.isNotEmpty ||
+      // A fragment is never part of a download URL; one present means the
+      // stored value is not the asset URL it claims to be.
+      uri.fragment.isNotEmpty) {
     return false;
   }
   if (uri.hasPort && uri.port != 443) return false;
+  // An encoded separator (%2F, %5C) or NUL inside a path segment is a
+  // traversal attempt against whichever server decodes it after routing:
+  // `releases/download/v1/..%2f..%2fother.apk` passes the prefix check
+  // here while naming a different file once decoded. Real asset URLs
+  // never encode their separators.
+  final encodedPath = uri.path.toLowerCase();
+  if (encodedPath.contains('%2f') ||
+      encodedPath.contains('%5c') ||
+      encodedPath.contains('%00')) {
+    return false;
+  }
   final host = uri.host.toLowerCase();
   if (host == 'github.com') {
     return uri.path
@@ -59,8 +79,16 @@ bool isTrustedUpdateUrl(String rawUrl, {Set<String>? extraHosts}) {
     return RegExp(r'^/github-production-release-asset/\d+/[A-Za-z0-9._-]+$')
         .hasMatch(uri.path);
   }
+  // Only a plain DNS host name in the define counts. An entry carrying a
+  // scheme, port, path, wildcard or trailing dot is a configuration
+  // mistake, and matching it loosely (or matching a trailing-dot host
+  // against a plain entry) would widen the allowlist past what was
+  // written down.
+  final plainHost = RegExp(
+      r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$');
   final allowed = (extraHosts ?? _extraHosts)
       .map((extra) => extra.trim().toLowerCase())
+      .where(plainHost.hasMatch)
       .toSet();
   return allowed.contains(host);
 }
@@ -95,14 +123,27 @@ bool apkIdentityAcceptable({
   String? archiveVersionName,
   String? expectedVersionName,
 }) {
-  if (archivePackage != expectedPackage) return false;
-  if (archiveSignerSha256.isEmpty) return false;
+  // Empty strings must not satisfy either check by matching each other:
+  // an archive reporting no package and a caller expecting none, or a
+  // blank signer digest present on both sides, is an unreadable identity,
+  // not a verified one.
+  if (expectedPackage.trim().isEmpty ||
+      archivePackage == null ||
+      archivePackage.trim().isEmpty ||
+      archivePackage != expectedPackage) {
+    return false;
+  }
+  String normalise(String digest) => digest.trim().toLowerCase();
+  final archiveDigests = archiveSignerSha256.map(normalise).toList();
+  if (archiveDigests.isEmpty || archiveDigests.any((digest) => digest.isEmpty)) {
+    return false;
+  }
   final trusted = <String>{
-    pinnedSignerSha256.toLowerCase(),
-    ...installedSignerSha256.map((digest) => digest.toLowerCase()),
-  };
-  if (!archiveSignerSha256
-      .every((digest) => trusted.contains(digest.toLowerCase()))) {
+    normalise(pinnedSignerSha256),
+    ...installedSignerSha256.map(normalise),
+  }..remove('');
+  if (trusted.isEmpty ||
+      !archiveDigests.every((digest) => trusted.contains(digest))) {
     return false;
   }
   if (archiveVersionCode == null || archiveVersionCode <= 0) return false;

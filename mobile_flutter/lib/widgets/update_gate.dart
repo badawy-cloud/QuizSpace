@@ -155,11 +155,15 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     _checkPatch();
   }
 
+  bool _patchCheckInFlight = false;
+
   Future<void> _checkPatch() async {
+    if (_patchCheckInFlight) return;
     final last = _lastPatchCheck;
     if (last != null && DateTime.now().difference(last) < _patchRecheckAfter) {
       return;
     }
+    _patchCheckInFlight = true;
     _lastPatchCheck = DateTime.now();
     try {
       final ready = await _patch.checkAndDownload();
@@ -170,7 +174,14 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
         _patchReady = true;
         _readyPatchNumber = number;
       });
-    } catch (_) {}
+    } catch (_) {
+      // A check that could not answer stamps nothing, like the update
+      // check above: the next resume retries instead of the throttle
+      // hiding a waiting patch for five minutes after one failure.
+      _lastPatchCheck = null;
+    } finally {
+      _patchCheckInFlight = false;
+    }
   }
 
   Future<void> _restartForPatch() async {
@@ -214,12 +225,24 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     ]);
   }
 
+  /// The optional banner's put-away/expanded state belongs to one build.
+  /// A different build arriving on a re-check must start from its banner:
+  /// inheriting «expanded» from the previous optional update threw the
+  /// member straight onto the full-screen card for an update they had
+  /// never opened, and inheriting «dismissed» hid it altogether.
+  void _resetOptionalForNewBuild(int? buildNumber) {
+    if (_update?.buildNumber == buildNumber) return;
+    _optionalExpanded = false;
+    if (_dismissedRun != buildNumber) _optionalDismissed = false;
+  }
+
   Future<void> _checkForUpdate() async {
     if (!mounted || _checkInFlight) return;
     _checkInFlight = true;
     setState(() {
       _checking = true;
       _error = null;
+      _downloadStatusError = false;
       _installPermissionBlocked = false;
     });
     try {
@@ -247,6 +270,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
           _downloadPoller?.cancel();
           _downloadGeneration++;
           _noteDownloadState(null);
+          _resetOptionalForNewBuild(null);
           setState(() {
             _update = null;
             _download = null;
@@ -271,6 +295,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
           // found was never shown.
           _downloadGeneration++;
           final generation = _downloadGeneration;
+          _resetOptionalForNewBuild(update.buildNumber);
           setState(() => _update = update);
           CachedUpdateDownload? cached;
           try {
@@ -337,6 +362,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     }
     _downloadGeneration++;
     final generation = _downloadGeneration;
+    _resetOptionalForNewBuild(cached.buildNumber);
     setState(() => _update = cached);
     try {
       final download = await _service.cachedDownload(cached);
@@ -361,6 +387,11 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
 
   int _pollFailures = 0;
 
+  /// True while [_error] is the download-status read failure, so a later
+  /// successful read clears exactly that message and never an install
+  /// or start error that still needs the member.
+  bool _downloadStatusError = false;
+
   /// Guards the download state against its own readers: a timer poll, a
   /// manual refresh and the post-install refresh can all be in flight at
   /// once, and a slow read used to land after a newer one and resurrect a
@@ -373,7 +404,11 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
   int _downloadReadSeq = 0;
   int _downloadAppliedSeq = 0;
 
-  Future<void> _refreshDownloadStatus({bool manual = false}) async {
+  /// [reportFailure] is for the member's own tap on «refresh»: the
+  /// post-install re-read is internal bookkeeping and must not replace
+  /// the install error it follows with a status-read error.
+  Future<void> _refreshDownloadStatus(
+      {bool manual = false, bool? reportFailure}) async {
     final update = _update;
     if (update == null || !mounted) return;
     // Timer polls never stack; a manual tap (or the post-install refresh)
@@ -396,18 +431,36 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       // never offer its install prompt here.
       final applied = state?.version == update.version ? state : null;
       _noteDownloadState(applied, fromPoll: !manual);
-      setState(() => _download = applied);
+      setState(() {
+        _download = applied;
+        if (_downloadStatusError) {
+          _downloadStatusError = false;
+          _error = null;
+        }
+      });
       if (!(state?.isActive ?? false)) _downloadPoller?.cancel();
     } catch (_) {
       if (!stillCurrent()) return;
       _downloadAppliedSeq = seq;
       // DownloadManager remains the authority. A transient status read
       // failure must not cancel a download continuing outside Flutter —
-      // but polling a dead channel forever helps nobody either.
-      if (++_pollFailures >= 5) {
+      // but polling a dead channel forever helps nobody either. A manual
+      // tap is answered at once (tapping «refresh» and seeing nothing
+      // change read as a dead button) and never counts toward killing
+      // the poller; only timer polls do.
+      if (reportFailure ?? manual) {
+        setState(() {
+          _downloadStatusError = true;
+          _error =
+              'تعذر قراءة حالة التنزيل. اضغط «تحديث حالة التنزيل» عشان نجرّب تاني.';
+        });
+      } else if (!manual && ++_pollFailures >= 5) {
         _downloadPoller?.cancel();
-        setState(() => _error =
-            'تعذر قراءة حالة التنزيل. اضغط «تحديث حالة التنزيل» عشان نجرّب تاني.');
+        setState(() {
+          _downloadStatusError = true;
+          _error =
+              'تعذر قراءة حالة التنزيل. اضغط «تحديث حالة التنزيل» عشان نجرّب تاني.';
+        });
       }
     } finally {
       _pollsInFlight--;
@@ -446,6 +499,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     setState(() {
       _busy = true;
       _error = null;
+      _downloadStatusError = false;
       _installPermissionBlocked = false;
     });
     try {
@@ -470,7 +524,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
         // for a corrected release instead of trusting this answer.
         _lastCheck = null;
       }
-      if (mounted) {
+      if (mounted && identical(_update, update)) {
         setState(() => _error = error.message == 'UNTRUSTED_UPDATE_URL'
             ? updateInstallErrorAr('UNTRUSTED_UPDATE_URL')
             : 'تعذر بدء التنزيل في الخلفية. حاول مرة أخرى.');
@@ -479,13 +533,13 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       // The native bridge refused the URL (its allowlist disagreed with the
       // Dart one): that is not an internet problem, so do not say it is.
       if (error.code == 'INVALID_UPDATE') _lastCheck = null;
-      if (mounted) {
+      if (mounted && identical(_update, update)) {
         setState(() => _error = error.code == 'INVALID_UPDATE'
             ? 'رابط التحديث غير موثوق. نزّل النسخة من صفحة التحميل في المتصفح.'
             : 'تعذر بدء تنزيل التحديث على الجهاز. حاول مرة أخرى.');
       }
     } on TimeoutException {
-      if (mounted) {
+      if (mounted && identical(_update, update)) {
         setState(() => _error =
             'بدء تنزيل التحديث خد وقت طويل ووقف. حاول مرة أخرى.');
       }
@@ -503,19 +557,20 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     setState(() {
       _busy = true;
       _error = null;
+      _downloadStatusError = false;
       _installPermissionBlocked = false;
     });
     try {
       await _service.installCachedUpdate(update);
     } on StateError catch (error) {
-      if (!mounted) return;
+      if (!mounted || !identical(_update, update)) return;
       setState(() {
         _installPermissionBlocked =
             error.message == 'INSTALL_PERMISSION_REQUIRED';
         _error = updateInstallErrorAr(error.message);
       });
     } catch (_) {
-      if (mounted) {
+      if (mounted && identical(_update, update)) {
         setState(() => _error = 'تعذر تثبيت التحديث الآن. حاول مرة أخرى.');
       }
     } finally {
@@ -526,7 +581,7 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
       // install attempt and could resurrect the deleted file as «ready».
       _downloadGeneration++;
       try {
-        await _refreshDownloadStatus(manual: true);
+        await _refreshDownloadStatus(manual: true, reportFailure: false);
       } catch (_) {}
       if (mounted) setState(() => _busy = false);
     }
@@ -534,9 +589,22 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
 
   /// The way forward that does not depend on the in-app download: the release
   /// page in the browser, where the APK can be downloaded and opened by hand.
+  bool _openingReleasePage = false;
+
   Future<void> _openReleasePage() async {
     final update = _update;
-    if (update == null) return;
+    // A double-tap opened the browser twice; the second launch landed
+    // on top of the first and could bounce the member back here.
+    if (update == null || _openingReleasePage) return;
+    _openingReleasePage = true;
+    try {
+      await _openReleasePageNow(update);
+    } finally {
+      _openingReleasePage = false;
+    }
+  }
+
+  Future<void> _openReleasePageNow(AppUpdateInfo update) async {
     final target =
         update.releaseUrl.isNotEmpty ? update.releaseUrl : update.apkUrl;
     // Only our own release page (or a trusted APK URL) may be opened: a

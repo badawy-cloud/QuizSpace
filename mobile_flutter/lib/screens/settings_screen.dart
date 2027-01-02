@@ -156,6 +156,37 @@ bool settingsAccountSwitchNeeded(String? knownUid, String? eventUid) {
 bool settingsSaveStillForAccount(String saveUid, String? currentUid) =>
     saveUid == (currentUid ?? '');
 
+/// Whether a finished sign-out may reset this screen. Only a screen
+/// nobody is signed into now is the departed account's: a new (or
+/// re-signed-in) account that arrived while sign-out ran already had
+/// its own reset and load from the auth stream, and resetting again
+/// here — with the known uid nulled — left its switches unknown with
+/// no reload and no retry banner.
+bool settingsSignOutResetApplies(String? currentUid) =>
+    currentUid == null || currentUid.isEmpty;
+
+/// The save's success line. It never claims the notification choices
+/// reached the account: the repository queues them durably and
+/// returns the same answer when offline or when the server stumbles,
+/// so from here «saved» is all that is known — the account copy may
+/// still be on its way. The device-cache and theme caveats are the
+/// parts this screen actually verified.
+String settingsSaveSuccessMessage({
+  required bool savedNotifications,
+  required bool localCacheOk,
+  required bool themeOk,
+}) {
+  if (!themeOk) {
+    return savedNotifications
+        ? 'اتحفظت تفضيلات الإشعارات، بس المظهر ما اتثبتش على الجهاز وممكن يرجع بعد إعادة فتح التطبيق.'
+        : 'المظهر ما اتحفظش على الجهاز، فممكن يرجع لشكله القديم بعد إعادة فتح التطبيق.';
+  }
+  if (!localCacheOk) {
+    return 'اتحفظت تفضيلات الإشعارات، بس نسخة الجهاز ما اتحدثتش.';
+  }
+  return savedNotifications ? 'اتحفظت تفضيلات الإشعارات.' : 'اتحفظت التعديلات.';
+}
+
 /// The manual update-check line. An «update» answer without its
 /// version is not something to print (or crash on with `info!`):
 /// it reads as could-not-check, which is what we actually know.
@@ -273,6 +304,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// The review sheet is open (or its save is running): a second tap
   /// on «مراجعة» must not stack a second sheet over the first.
   bool _reviewOpen = false;
+
+  /// A door (permissions sheet, referral, a legal page) is open: a
+  /// second tap in the same frame used to stack a second copy of
+  /// the sheet/route over the first, so backing out once landed on
+  /// the same page again instead of settings.
+  bool _doorOpen = false;
 
   /// The sign-out flow owns the screen from the confirmation dialog
   /// until it settles, not just while the request runs: two taps used
@@ -648,6 +685,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           content: Text('استنى الحفظ يخلص الأول، وبعدين سجّل خروجك.')));
       return;
     }
+    // The account the dialog is asking about. Confirming after the
+    // account changed under the dialog used to sign out whoever
+    // signed in next — a person who never saw the question.
+    final startUid = widget.repository.currentUser?.uid ?? '';
     setState(() => _signOutFlowActive = true);
     try {
       final confirmed = await showDialog<bool>(
@@ -668,6 +709,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       );
       if (confirmed != true || !mounted) return;
+      if (!settingsSaveStillForAccount(
+          startUid, widget.repository.currentUser?.uid)) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'الحساب اتغيّر، فما سجلناش خروج أي حساب. لو عايز تخرج من الحساب الحالي، جرّب تاني.')));
+        return;
+      }
       setState(() => _signingOut = true);
       try {
         await widget.repository.signOut();
@@ -675,12 +723,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
         // draft must not leak into the next account on this device
         // if this screen stays mounted. Marking the known uid null
         // first keeps the auth stream's signed-out event from
-        // reloading (and banner-ing) a signed-out screen.
-        _knownUid = null;
-        pref?.discardPreview();
-        if (mounted) _resetForAccountSwitch();
+        // reloading (and banner-ing) a signed-out screen. But only
+        // while nobody is signed in now: an account that arrived
+        // during sign-out already reset and loaded through the auth
+        // stream, and resetting over it stranded its switches.
+        if (settingsSignOutResetApplies(
+            widget.repository.currentUser?.uid)) {
+          _knownUid = null;
+          pref?.discardPreview();
+          if (mounted) _resetForAccountSwitch();
+        }
       } catch (_) {
-        if (mounted) {
+        // The failure belongs to the account that asked; whoever is
+        // on screen now did not try to sign out.
+        if (mounted &&
+            settingsSaveStillForAccount(
+                startUid, widget.repository.currentUser?.uid)) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
               content: Text('تعذر تسجيل الخروج دلوقتي. جرّب تاني.')));
         }
@@ -987,15 +1045,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return;
       }
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(!themeOk
-            ? savedNotifications
-                ? 'اتحفظت تفضيلات الإشعارات على حسابك، بس المظهر ما اتثبتش على الجهاز وممكن يرجع بعد إعادة فتح التطبيق.'
-                : 'المظهر ما اتحفظش على الجهاز، فممكن يرجع لشكله القديم بعد إعادة فتح التطبيق.'
-            : !localCacheOk
-                ? 'اتحفظت تفضيلات الإشعارات على حسابك، بس نسخة الجهاز ما اتحدثتش.'
-                : savedNotifications
-                    ? 'اتحفظت تفضيلات الإشعارات على حسابك.'
-                    : 'اتحفظت التعديلات.'),
+        content: Text(settingsSaveSuccessMessage(
+          savedNotifications: savedNotifications,
+          localCacheOk: localCacheOk,
+          themeOk: themeOk,
+        )),
       ));
     } catch (error) {
       if (mounted &&
@@ -1074,12 +1128,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  /// Opens one door at a time, releasing the guard when it closes
+  /// (however it closes — back, barrier, or the account leaving
+  /// under it), so the next tap opens it again.
+  Future<void> _openDoor(Future<void> Function() open) async {
+    if (_doorOpen) return;
+    _doorOpen = true;
+    try {
+      await open();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('معرفناش نفتح الصفحة دي دلوقتي. جرّب تاني.')));
+      }
+    } finally {
+      _doorOpen = false;
+    }
+  }
+
   void _openPermissions() {
     // Same door as the profile: the origin-aware paper sheet.
-    QsSheet.show<void>(
-      context,
-      builder: (_) => const PermissionsSheet(),
-    );
+    unawaited(_openDoor(() => QsSheet.show<void>(
+          context,
+          builder: (_) => const PermissionsSheet(),
+        )));
   }
 
   @override
@@ -1316,9 +1388,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         icon: Icons.group_add_outlined,
                         title: 'ادعُ صاحبك',
                         subtitle: 'كودك ورابطك، ونقاط ليك وللي تدعيه.',
-                        onTap: () => Navigator.of(context).push(QsRoute(
-                            builder: (_) => ReferralScreen(
-                                repository: widget.repository))),
+                        onTap: () => unawaited(_openDoor(() async {
+                          await Navigator.of(context).push(QsRoute(
+                              builder: (_) => ReferralScreen(
+                                  repository: widget.repository)));
+                        })),
                       ),
                     ],
                   ),
@@ -1340,9 +1414,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         if (i > 0) Divider(height: 1, color: t.line),
                         _LegalRow(
                           page: legalPages[i],
-                          onTap: () => Navigator.of(context).push(QsRoute(
-                              builder: (_) =>
-                                  LegalPageScreen(page: legalPages[i]))),
+                          onTap: () => unawaited(_openDoor(() async {
+                            await Navigator.of(context).push(QsRoute(
+                                builder: (_) =>
+                                    LegalPageScreen(page: legalPages[i])));
+                          })),
                         ),
                       ],
                     ],

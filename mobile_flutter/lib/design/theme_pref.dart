@@ -108,8 +108,12 @@ class ThemePref extends ChangeNotifier {
       final storedAccent = prefs.get(_accentKey);
       return ThemePref._(
         parseStored(storedMode is String ? storedMode : null),
-        QsAccentChoice.parseStored(
-            storedAccent is String ? storedAccent : null),
+        // The accent parser matches exact storage values; normalise the
+        // way parseStored does for the mode, so a stored « Orange »
+        // keeps the member's accent instead of falling to brass.
+        QsAccentChoice.parseStored(storedAccent is String
+            ? storedAccent.trim().toLowerCase()
+            : null),
       );
     } catch (_) {
       // Storage unavailable: the app still opens on the light default, and
@@ -199,10 +203,23 @@ class ThemePref extends ChangeNotifier {
   /// Commits [mode] immediately (the drawer footer and the auth moon).
   /// An accent preview, if one is running, is left alone — only the
   /// mode half of the draft is resolved by this door.
-  Future<void> set(ThemeMode mode) {
+  Future<void> set(ThemeMode mode) async {
     _queuedMode = mode;
     final generation = ++_commitGeneration;
-    return _underCover(() => _setNow(mode, generation));
+    var applied = false;
+    try {
+      await _underCover(() async {
+        applied = true;
+        await _setNow(mode, generation);
+      });
+    } finally {
+      // A cover that failed before applying must not leave the queued
+      // target behind: toggle() bases itself on it, so a stuck queue
+      // made every later tap flip from a sheet that never landed.
+      if (!applied && generation == _commitGeneration) {
+        _queuedMode = null;
+      }
+    }
   }
 
   Future<void> _setNow(ThemeMode mode, int generation) async {
@@ -242,9 +259,24 @@ class ThemePref extends ChangeNotifier {
     await _persist(accent: true);
   }
 
+  /// Writes run one at a time, in the order they were asked for. Two
+  /// commits in quick succession each awaited the preferences store
+  /// independently, so a slow first write could land after the second
+  /// and resurrect the older sheet on the next launch. A queued write
+  /// reads the committed values when it runs, so it can only ever
+  /// write the newest choice, never a stale one.
+  Future<void> _persistQueue = Future<void>.value();
+
+  Future<bool> _persist({bool mode = false, bool accent = false}) {
+    final result =
+        _persistQueue.then((_) => _persistNow(mode: mode, accent: accent));
+    _persistQueue = result.then<void>((_) {}, onError: (_) {});
+    return result;
+  }
+
   /// Writes the committed choice; false when the device refused, so the
   /// failure is the caller's to surface, never silently swallowed.
-  Future<bool> _persist({bool mode = false, bool accent = false}) async {
+  Future<bool> _persistNow({bool mode = false, bool accent = false}) async {
     // A memory-only pref (storage unavailable at load, or the
     // configuration screen) wrote nothing: say so, so commitPreview's
     // caller warns instead of claiming a save that a restart undoes.

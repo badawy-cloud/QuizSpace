@@ -79,7 +79,11 @@ class _ThemeFlipLayerState extends State<ThemeFlipLayer>
   void didUpdateWidget(ThemeFlipLayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.pref != widget.pref) {
-      oldWidget.pref.cover = null;
+      // Only take back a cover that is still ours: another layer may
+      // have mounted over the old preference since, and clearing
+      // unconditionally (dispose already guards this) left that layer
+      // mounted with no cover at all.
+      if (oldWidget.pref.cover == _run) oldWidget.pref.cover = null;
       widget.pref.cover = _run;
     }
   }
@@ -129,8 +133,12 @@ class _ThemeFlipLayerState extends State<ThemeFlipLayer>
         await apply();
         applied = true;
         // The rebuild that repaints the app in the new palette lands on the
-        // next frame; lifting before it would show the flip.
-        await SchedulerBinding.instance.endOfFrame;
+        // next frame; lifting before it would show the flip. Bounded like
+        // the cover itself: backgrounded mid-flip, no frame may come for
+        // a long while, and an unbounded wait held the sheet up (and
+        // _busy set) until the member returned.
+        await SchedulerBinding.instance.endOfFrame
+            .timeout(ceiling, onTimeout: () {});
         if (!_disposed) {
           await _cover.reverse().timeout(ceiling);
         }
