@@ -60,11 +60,42 @@ class ExtractionJobStore {
 
   static bool _isExpired(Object? savedAtMs) {
     if (savedAtMs is! num || savedAtMs <= 0) return true;
-    return DateTime.now().millisecondsSinceEpoch - savedAtMs >
-        maxAge.inMilliseconds;
+    final ageMs = DateTime.now().millisecondsSinceEpoch - savedAtMs;
+    // A future stamp (clock wound back, hand-edited value) would
+    // otherwise stay "fresh" for as long as it is ahead; its age
+    // cannot be proven inside the window, so it expires.
+    return ageMs < 0 || ageMs > maxAge.inMilliseconds;
+  }
+
+  /// Every operation runs one at a time, in the order it was asked
+  /// for, like ProfileStore. Unserialized, a clear racing a save (or
+  /// two claims for one file) interleaved their preference reads and
+  /// writes, so the older operation could land last and resurrect a
+  /// finished job or mint a second idempotency key.
+  static Future<void> _chain = Future<void>.value();
+
+  static Future<T> _serialized<T>(Future<T> Function() operation) {
+    final run = _chain.then((_) => operation());
+    _chain = run.then((_) {}, onError: (_) {});
+    return run;
   }
 
   Future<void> save({
+    required String memberId,
+    required String jobId,
+    String fileName = '',
+    String extractionMode = 'literal',
+    String idempotencyKey = '',
+  }) =>
+      _serialized(() => _save(
+            memberId: memberId,
+            jobId: jobId,
+            fileName: fileName,
+            extractionMode: extractionMode,
+            idempotencyKey: idempotencyKey,
+          ));
+
+  Future<void> _save({
     required String memberId,
     required String jobId,
     String fileName = '',
@@ -94,7 +125,10 @@ class ExtractionJobStore {
   /// The stored job, or null when there is none or what is stored cannot be
   /// read. A broken, legacy (timestamp-less) or expired value is deleted on
   /// the spot, not left to be re-read — and re-failed — on every opening.
-  Future<StoredExtractionJob?> read(String memberId) async {
+  Future<StoredExtractionJob?> read(String memberId) =>
+      _serialized(() => _read(memberId));
+
+  Future<StoredExtractionJob?> _read(String memberId) async {
     if (memberId.trim().isEmpty) return null;
     final SharedPreferences prefs;
     final String? raw;
@@ -136,7 +170,10 @@ class ExtractionJobStore {
   /// if it still holds that job: a late clear for a finished job must never
   /// delete the newer job another run already stored in the single slot.
   /// Callers that know which job they finished should always pass it.
-  Future<void> clear(String memberId, {String? jobId}) async {
+  Future<void> clear(String memberId, {String? jobId}) =>
+      _serialized(() => _clear(memberId, jobId: jobId));
+
+  Future<void> _clear(String memberId, {String? jobId}) async {
     if (memberId.trim().isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -164,6 +201,17 @@ class ExtractionJobStore {
   /// job instead of paying for a duplicate. A different file, or an attempt
   /// past the retention window, stores [candidate] as the new key.
   Future<String> claimIdempotencyKey({
+    required String memberId,
+    required String fingerprint,
+    required String candidate,
+  }) =>
+      _serialized(() => _claimIdempotencyKey(
+            memberId: memberId,
+            fingerprint: fingerprint,
+            candidate: candidate,
+          ));
+
+  Future<String> _claimIdempotencyKey({
     required String memberId,
     required String fingerprint,
     required String candidate,
@@ -205,6 +253,17 @@ class ExtractionJobStore {
     required String memberId,
     required String idempotencyKey,
     required String jobId,
+  }) =>
+      _serialized(() => _bindAttemptJob(
+            memberId: memberId,
+            idempotencyKey: idempotencyKey,
+            jobId: jobId,
+          ));
+
+  Future<void> _bindAttemptJob({
+    required String memberId,
+    required String idempotencyKey,
+    required String jobId,
   }) async {
     if (memberId.trim().isEmpty || jobId.trim().isEmpty) return;
     try {
@@ -230,7 +289,10 @@ class ExtractionJobStore {
   /// deliberately running the same file again is a new job, not the old
   /// one's questions handed back. A [jobId] that does not match the bound
   /// job leaves a newer attempt untouched.
-  Future<void> clearAttempt(String memberId, {String? jobId}) async {
+  Future<void> clearAttempt(String memberId, {String? jobId}) =>
+      _serialized(() => _clearAttempt(memberId, jobId: jobId));
+
+  Future<void> _clearAttempt(String memberId, {String? jobId}) async {
     if (memberId.trim().isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();

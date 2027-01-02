@@ -108,7 +108,7 @@ class StudySubjectsController extends ChangeNotifier {
     final uid = _uid;
     if (_data == null) {
       _pending = await _store.loadPending(uid);
-      final cached = await _store.loadCache(uid);
+      final cached = await _store.loadCache(uid, month: month);
       if (_disposed || generation != _loadGeneration || uid != _uid) return;
       if (cached != null) {
         _data = _withPendingOverlay(StudyHubData.fromPayload(cached.payload));
@@ -126,17 +126,26 @@ class StudySubjectsController extends ChangeNotifier {
       // Reconcile the queue against the server's truth before sending
       // anything: already-matching ticks are done, ticks the server
       // moved past are dropped (server wins), the rest are sent.
+      // Work from a snapshot and merge back at the end: a tick made
+      // (or re-made) while this load is in flight is not in the
+      // snapshot, or no longer matches it, and must survive — the
+      // old replace-the-whole-queue ending erased it.
+      final snapshot = Map<String, PendingCompletion>.of(_pending);
       final toSend = <String, PendingCompletion>{};
+      final dropped = <String>{};
       var queueChanged = false;
-      for (final entry in _pending.entries) {
+      for (final entry in snapshot.entries) {
         final material = data.materialById(entry.key);
         if (material == null) {
           queueChanged = true; // deleted on the server; nothing to tick
+          dropped.add(entry.key);
         } else if (material.completed == entry.value.completed) {
           queueChanged = true; // it landed (or was set elsewhere)
+          dropped.add(entry.key);
         } else if (material.completedAt != null &&
             material.completedAt!.isAfter(entry.value.queuedAt)) {
           queueChanged = true; // server changed it after we queued
+          dropped.add(entry.key);
         } else {
           toSend[entry.key] = entry.value;
         }
@@ -144,6 +153,19 @@ class StudySubjectsController extends ChangeNotifier {
       if (toSend.isNotEmpty) {
         final sent = <String>[];
         for (final entry in toSend.entries) {
+          // A newer load (or an account switch) owns the queue now;
+          // sending from this stale snapshot could undo its ticks.
+          if (_disposed || generation != _loadGeneration || uid != _uid) {
+            return;
+          }
+          // Re-toggled while we were sending earlier entries: the
+          // newer tick sends itself, this stale value must not go.
+          final current = _pending[entry.key];
+          if (current == null ||
+              current.completed != entry.value.completed ||
+              current.queuedAt != entry.value.queuedAt) {
+            continue;
+          }
           try {
             await repository.setStudyMaterialCompleted(
               materialId: entry.key,
@@ -159,15 +181,24 @@ class StudySubjectsController extends ChangeNotifier {
           }
         }
         if (_disposed || uid != _uid) return;
+        // Only the exact ticks we sent leave the queue; one re-made
+        // during the send stays for its own send to settle.
         for (final id in sent) {
-          _pending.remove(id);
+          final current = _pending[id];
+          final was = snapshot[id];
+          if (current != null &&
+              was != null &&
+              current.completed == was.completed &&
+              current.queuedAt == was.queuedAt) {
+            _pending.remove(id);
+          }
         }
         queueChanged = true;
         if (sent.isNotEmpty && _pending.length < toSend.length) {
           // Read the server's final word after our writes.
           try {
             final again = await repository.loadStudyHub(month: month);
-            if (!_disposed && uid == _uid) {
+            if (!_disposed && generation == _loadGeneration && uid == _uid) {
               data = again.data;
               payloadToCache = again.payload;
             }
@@ -177,11 +208,19 @@ class StudySubjectsController extends ChangeNotifier {
         }
       }
       if (queueChanged) {
-        // Whatever is still queued is exactly the unsent remainder.
-        _pending = {
-          for (final entry in _pending.entries)
-            if (toSend.containsKey(entry.key)) entry.key: entry.value,
-        };
+        // Merge, never replace: drop only reconciled-away entries
+        // that are still exactly as snapshotted. Ticks added or
+        // re-made during this load, and unsent ones, all stay.
+        for (final id in dropped) {
+          final current = _pending[id];
+          final was = snapshot[id];
+          if (current != null &&
+              was != null &&
+              current.completed == was.completed &&
+              current.queuedAt == was.queuedAt) {
+            _pending.remove(id);
+          }
+        }
         unawaited(_store.savePending(uid, _pending));
       }
       if (_disposed || generation != _loadGeneration || uid != _uid) return;
@@ -190,7 +229,7 @@ class StudySubjectsController extends ChangeNotifier {
       _cachedAt = null;
       _loadError = null;
       _loading = false;
-      unawaited(_store.saveCache(uid, payloadToCache));
+      unawaited(_store.saveCache(uid, payloadToCache, month: month));
       _notify();
     } catch (error) {
       if (_disposed || generation != _loadGeneration || uid != _uid) return;
@@ -225,9 +264,10 @@ class StudySubjectsController extends ChangeNotifier {
     final data = _data;
     if (data == null) return studyWriteOk;
     final next = !material.completed;
+    final queuedAt = DateTime.now();
     _pending = {
       ..._pending,
-      material.id: PendingCompletion(completed: next, queuedAt: DateTime.now()),
+      material.id: PendingCompletion(completed: next, queuedAt: queuedAt),
     };
     _data = data.withMaterial(material.copyWith(
       completed: next,
@@ -241,8 +281,11 @@ class StudySubjectsController extends ChangeNotifier {
         materialId: material.id,
         completed: next,
       );
-      // Only clear the queue entry if a newer tick has not replaced it.
-      if (_pending[material.id]?.completed == next) {
+      // Only clear the queue entry if a newer tick has not replaced
+      // it — same value re-toggled later is a different tick, and
+      // clearing it here would lose it if its own send then fails.
+      if (_pending[material.id]?.completed == next &&
+          _pending[material.id]?.queuedAt == queuedAt) {
         _pending = {..._pending}..remove(material.id);
         unawaited(_store.savePending(_uid, _pending));
         _notify();
@@ -256,7 +299,8 @@ class StudySubjectsController extends ChangeNotifier {
         upgrade: false,
       );
     } catch (error) {
-      if (_pending[material.id]?.completed == next) {
+      if (_pending[material.id]?.completed == next &&
+          _pending[material.id]?.queuedAt == queuedAt) {
         _pending = {..._pending}..remove(material.id);
         unawaited(_store.savePending(_uid, _pending));
         // Server wins: put the tick back the way the server has it.

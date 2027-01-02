@@ -74,34 +74,47 @@ class StudyHubState {
   };
 
   factory StudyHubState.fromJson(Map<String, dynamic> json) {
+    // Per-field salvage: one malformed field (a string where a list
+    // belongs, a plan of the wrong shape) used to throw out of here
+    // and wipe the whole saved hub — plan, ticks and snapshot alike.
+    // Each field now stands or falls on its own.
+    StudyPlan? plan;
     final rawPlan = json['plan'];
+    if (rawPlan is Map) {
+      try {
+        plan = StudyPlan.fromJson(Map<String, dynamic>.from(rawPlan));
+      } catch (_) {
+        plan = null;
+      }
+    }
+    List<dynamic> listOf(String key) =>
+        json[key] is List ? json[key] as List : const [];
+    final exam = json['exam'];
+    final snapshotAt = json['snapshot_at'];
     return StudyHubState(
       minutesPerDay: json['minutes_per_day'] is num
           ? (json['minutes_per_day'] as num).round()
           : 60,
-      examDateKey: (json['exam'] ?? '').toString().isEmpty
-          ? null
-          : json['exam'].toString(),
-      plan: rawPlan is Map
-          ? StudyPlan.fromJson(Map<String, dynamic>.from(rawPlan))
-          : null,
+      examDateKey: exam is String && exam.isNotEmpty ? exam : null,
+      plan: plan,
       doneItemIds: {
-        for (final entry in (json['done'] as List? ?? const []))
-          entry.toString(),
+        for (final entry in listOf('done'))
+          if (entry is String || entry is num) entry.toString(),
       },
       snapshotQuizzes: [
-        for (final raw in (json['snapshot_quizzes'] as List? ?? const []))
+        for (final raw in listOf('snapshot_quizzes'))
           if (raw is Map) StudyQuizRef.fromJson(Map<String, dynamic>.from(raw)),
       ],
       snapshotErrorBankCount: json['snapshot_errors'] is num
           ? (json['snapshot_errors'] as num).round()
           : 0,
       snapshotCategoryStats: [
-        for (final raw in (json['snapshot_stats'] as List? ?? const []))
+        for (final raw in listOf('snapshot_stats'))
           if (raw is Map)
             StudyCategoryStat.fromJson(Map<String, dynamic>.from(raw)),
       ],
-      snapshotAt: DateTime.tryParse((json['snapshot_at'] ?? '').toString()),
+      snapshotAt:
+          snapshotAt is String ? DateTime.tryParse(snapshotAt) : null,
     );
   }
 }

@@ -166,7 +166,7 @@ class StudyPlanDay {
   factory StudyPlanDay.fromJson(Map<String, dynamic> json) => StudyPlanDay(
     dateKey: (json['date'] ?? '').toString(),
     items: [
-      for (final raw in (json['items'] as List? ?? const []))
+      for (final raw in (json['items'] is List ? json['items'] as List : const []))
         if (raw is Map) StudyPlanItem.fromJson(Map<String, dynamic>.from(raw)),
     ],
   );
@@ -229,7 +229,7 @@ class StudyPlan {
         : json['exam'].toString(),
     cosmoRationale: (json['cosmo_rationale'] ?? '').toString(),
     days: [
-      for (final raw in (json['days'] as List? ?? const []))
+      for (final raw in (json['days'] is List ? json['days'] as List : const []))
         if (raw is Map) StudyPlanDay.fromJson(Map<String, dynamic>.from(raw)),
     ],
   );

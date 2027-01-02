@@ -32,6 +32,22 @@ class ConnectivityService {
   bool get isOffline => online.value == false;
   bool get isOnline => online.value == true;
 
+  /// Whether real API traffic has proved the road open since the
+  /// last real failure. The probe only proves the *site* answers;
+  /// site-up/API-down used to flip [online] back every probe cycle
+  /// and the repository force-flushed the outbox into the same
+  /// failing API, defeating every backoff clock. So a probe-only
+  /// online clears the banner but does not earn a force-flush —
+  /// only [reportOnline] (a success-class API answer) sets this.
+  bool get trafficConfirmedOnline => _trafficConfirmedOnline;
+  bool _trafficConfirmedOnline = false;
+
+  /// Ticks when real traffic confirms the road after a failure,
+  /// even if [online] was already true from a probe (no value
+  /// change for listeners to hear). The repository force-flushes
+  /// the outbox on this tick.
+  final ValueNotifier<int> trafficOnlineTick = ValueNotifier<int>(0);
+
   Timer? _timer;
   bool _started = false;
   Future<bool>? _inFlightProbe;
@@ -41,12 +57,6 @@ class ConnectivityService {
   /// overwrite what the report just proved.
   int _generation = 0;
 
-  /// When real traffic last proved the road closed. A site probe
-  /// answering moments later does not prove the API road is open
-  /// (the site and Supabase fail independently), so it must not flip
-  /// the state back and force-flush the outbox into the same wall
-  /// every few seconds.
-  DateTime? _offlineReportedAt;
 
   static const Duration _offlineInterval = Duration(seconds: 6);
   static const Duration _onlineInterval = Duration(seconds: 25);
@@ -59,6 +69,7 @@ class ConnectivityService {
 
   void stop() {
     _started = false;
+    _trafficConfirmedOnline = false;
     _generation++;
     _timer?.cancel();
     _timer = null;
@@ -91,16 +102,12 @@ class ConnectivityService {
       _schedule();
       return isOnline;
     }
-    final reportedAt = _offlineReportedAt;
-    if (reachable &&
-        isOffline &&
-        reportedAt != null &&
-        DateTime.now().difference(reportedAt) <
-            const Duration(seconds: 10)) {
-      _schedule();
-      return false;
-    }
-    if (reachable) _offlineReportedAt = null;
+    // A probe success flips the banner state, but it does not
+    // confirm the API road: [_trafficConfirmedOnline] stays as the
+    // last real traffic left it, so the repository will not
+    // force-flush on this transition alone. A probe failure does
+    // clear the confirmation — the road it proved is gone.
+    if (!reachable) _trafficConfirmedOnline = false;
     _set(reachable);
     return reachable;
   }
@@ -109,16 +116,19 @@ class ConnectivityService {
   /// let the probe loop find the moment the connection comes back.
   void reportOffline() {
     _generation++;
-    _offlineReportedAt = DateTime.now();
+    _trafficConfirmedOnline = false;
     _set(false);
   }
 
-  /// A real request just landed: the connection is back whatever the
-  /// last probe said.
+  /// A real request just landed with a success-class answer: the
+  /// connection is back whatever the last probe said, and the API
+  /// road is confirmed open for a force-flush.
   void reportOnline() {
     _generation++;
-    _offlineReportedAt = null;
+    final wasConfirmed = _trafficConfirmedOnline;
+    _trafficConfirmedOnline = true;
     _set(true);
+    if (!wasConfirmed) trafficOnlineTick.value++;
   }
 
   void _set(bool value) {

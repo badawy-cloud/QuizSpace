@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'offline_queue.dart' show QsStorageLock;
+
 /// One entered quiz, kept on the phone with its answer key so it can be
 /// solved and checked with no connection at all.
 ///
@@ -74,10 +76,23 @@ class QuizOfflinePack {
     for (final row in raw) {
       if (row is! Map) continue;
       if (seen == questionIndex) {
-        final key = correctIndexOf(Map<String, dynamic>.from(row));
-    if (key == null) return null;
-    return selectedIndex == key;
-  }
+        final question = Map<String, dynamic>.from(row);
+        final key = correctIndexOf(question);
+        if (key == null) return null;
+        final options = question['options'];
+        if (options is! List ||
+            selectedIndex < 0 ||
+            selectedIndex >= options.length) {
+          return false;
+        }
+        // Judge by the correct option's text, exactly as
+        // [localScore] does: duplicate option texts made the second
+        // copy verdict-wrong by index while the score counted the
+        // same pick right (and a key recovered from correctAnswer
+        // text only ever names the first copy).
+        return options[selectedIndex].toString().trim() ==
+            options[key].toString().trim();
+      }
       seen++;
     }
     return null;
@@ -103,7 +118,7 @@ class QuizOfflinePack {
       // verdict (by index) said correct.
       if (options is List &&
           key < options.length &&
-          options[key].toString() == chosen) {
+          options[key].toString().trim() == chosen.trim()) {
         score++;
       }
     }
@@ -139,7 +154,43 @@ class QuizOfflinePackStore {
   static final QuizOfflinePackStore instance = QuizOfflinePackStore();
 
   static const String _indexKey = 'qs_quiz_packs_index_v1';
-  static const String _packPrefix = 'qs_quiz_pack_v1_';
+
+  /// Legacy storage: one slot per quiz, whoever entered it last, so
+  /// a second account entering the same quiz overwrote the first
+  /// account's pack (and a direct account switch left the previous
+  /// account's key in the slot the new account reads). Legacy rows
+  /// are still loadable by their owner and swept by [clearAll]; new
+  /// saves write the owner-keyed slot below and retire a same-owner
+  /// legacy row, never another account's.
+  static const String _legacyPackPrefix = 'qs_quiz_pack_v1_';
+
+  /// Owner-keyed storage: `qs_quiz_pack_v2_<ownerLen>_<owner>_<quiz>`.
+  /// The length prefix keeps owner/quiz parsing unambiguous whatever
+  /// either id contains.
+  static const String _packPrefix = 'qs_quiz_pack_v2_';
+
+  static String _packKey(String ownerUid, String quizId) =>
+      '$_packPrefix${ownerUid.length}_${ownerUid}_$quizId';
+
+  static bool _isPackKey(String key) =>
+      key.startsWith(_packPrefix) || key.startsWith(_legacyPackPrefix);
+
+  /// (quizId, ownerUid) named by a v2 key, or null for legacy keys
+  /// (whose owner only the row itself knows).
+  static (String, String)? _parsePackKey(String key) {
+    if (!key.startsWith(_packPrefix)) return null;
+    final rest = key.substring(_packPrefix.length);
+    final sep = rest.indexOf('_');
+    if (sep <= 0) return null;
+    final ownerLen = int.tryParse(rest.substring(0, sep));
+    if (ownerLen == null || rest.length < sep + 1 + ownerLen + 1) {
+      return null;
+    }
+    final ownerUid = rest.substring(sep + 1, sep + 1 + ownerLen);
+    final quizId = rest.substring(sep + 1 + ownerLen + 1);
+    if (ownerUid.isEmpty || quizId.isEmpty) return null;
+    return (quizId, ownerUid);
+  }
 
   /// Only the last few entered quizzes ride on the phone.
   static const int maxPacks = 10;
@@ -173,6 +224,14 @@ class QuizOfflinePackStore {
   void _forgetQuiz(String quizId) =>
       _cache.removeWhere((key, _) => key.$1 == quizId);
 
+  void _forgetPack(String quizId, String ownerUid) =>
+      _cache.remove((quizId, ownerUid));
+
+  /// Bumped by every save/clear in this isolate. A load that started
+  /// before a clear must not re-cache (or serve) a key the clear
+  /// took off the phone while the load was in flight.
+  int _generation = 0;
+
   void _remember(String raw, QuizOfflinePack pack) {
     final key = (pack.quizId, pack.ownerUid);
     _cache.remove(key);
@@ -183,11 +242,15 @@ class QuizOfflinePackStore {
     }
   }
 
-  /// A future fetch time (clock moved, row tampered with) would
-  /// otherwise keep the key alive indefinitely.
+  /// A fetch time far in the future (clock moved, row tampered
+  /// with) would otherwise keep the key alive indefinitely. A
+  /// small negative age is just clock skew between the fetch and
+  /// the check, so it clamps to fresh instead of expiring a pack
+  /// the member entered a minute ago.
   static bool _expired(QuizOfflinePack pack) {
-    final age = DateTime.now().millisecondsSinceEpoch - pack.fetchedAtMs;
-    return age < 0 || age > maxAge.inMilliseconds;
+    final ageMs = DateTime.now().millisecondsSinceEpoch - pack.fetchedAtMs;
+    if (ageMs < 0) return ageMs < -Duration(days: 1).inMilliseconds;
+    return ageMs > maxAge.inMilliseconds;
   }
 
   Future<SharedPreferences> _prefs() async {
@@ -196,16 +259,43 @@ class QuizOfflinePackStore {
     return SharedPreferences.getInstance();
   }
 
-  Future<List<String>> _index(SharedPreferences prefs) async {
+  /// Indexed pack storage keys, oldest first. Legacy index rows
+  /// named bare quiz ids; they normalize to their legacy slot.
+  List<String> _index(SharedPreferences prefs) {
     final raw = prefs.getString(_indexKey);
     if (raw == null || raw.isEmpty) return [];
     try {
       final decoded = jsonDecode(raw);
       if (decoded is List) {
-        return [for (final id in decoded) id.toString()];
+        return [
+          for (final entry in decoded)
+            if (_isPackKey(entry.toString()))
+              entry.toString()
+            else
+              '$_legacyPackPrefix$entry',
+        ];
       }
     } catch (_) {}
     return [];
+  }
+
+  /// The shelf as it actually stands: every pack row in preferences,
+  /// indexed order preserved, rows the index lost (corrupt index,
+  /// kill mid-save) recovered at the front as the oldest so the
+  /// shelf bound evicts them first instead of orphaning them
+  /// forever. Rows already gone drop out.
+  List<String> _rebuiltIndex(SharedPreferences prefs,
+      {String? excludeKey}) {
+    final present = {
+      for (final key in prefs.getKeys())
+        if (_isPackKey(key) && key != excludeKey) key,
+    };
+    final indexed = [
+      for (final key in _index(prefs))
+        if (present.contains(key)) key,
+    ];
+    final orphans = present.difference(indexed.toSet()).toList()..sort();
+    return [...orphans, ...indexed];
   }
 
   // Stored obfuscated (XOR + base64), never as a plain readable answer
@@ -227,33 +317,53 @@ class QuizOfflinePackStore {
   }
 
   Future<void> save(QuizOfflinePack pack) =>
-      _serialized(() => _save(pack));
+      _serialized(() => QsStorageLock.run(() => _save(pack)));
 
   Future<void> _save(QuizOfflinePack pack) async {
+    _generation++;
     final prefs = await _prefs();
+    // See other isolates' writes before rebuilding the shelf, so
+    // this save does not evict or orphan a pack they just landed.
+    try {
+      await prefs.reload();
+    } catch (_) {}
+    final key = _packKey(pack.ownerUid, pack.quizId);
     final raw = _encode(jsonEncode(pack.toMap()));
-    final stored = await prefs.setString('$_packPrefix${pack.quizId}', raw);
-    // Whatever was decoded for this quiz before — any account — is
-    // stale the moment a new pack lands (or fails to).
-    _forgetQuiz(pack.quizId);
+    final stored = await prefs.setString(key, raw);
+    // This account's decoded copy is stale the moment a new pack
+    // lands (or fails to). Another account's pack for the same quiz
+    // is a different slot now and stays valid.
+    _forgetPack(pack.quizId, pack.ownerUid);
     // A refused write must not mutate the index or evict a real pack
     // to make room for one that never landed.
     if (!stored) return;
-    final index = await _index(prefs);
-    index.remove(pack.quizId);
-    index.add(pack.quizId);
-    // Index rows whose pack file is already gone (expired, cleared)
-    // must not count toward the shelf or evict a real pack.
-    index.removeWhere(
-      (quizId) =>
-        quizId != pack.quizId &&
-          prefs.getString('$_packPrefix$quizId') == null,
-    );
+    // Retire a same-owner legacy row for this quiz (migration); a
+    // legacy row belonging to another account, or unreadable, is
+    // left for its owner / clearAll — never overwritten here.
+    final legacyKey = '$_legacyPackPrefix${pack.quizId}';
+    final legacyRaw = prefs.getString(legacyKey);
+    if (legacyRaw != null && _tryDecode(legacyRaw)?.ownerUid == pack.ownerUid) {
+      await prefs.remove(legacyKey);
+    }
+    // Rebuild from what is actually stored: a corrupt or lost index
+    // recovers its orphans here instead of leaking them past the
+    // shelf bound. The pack just written is newest.
+    final index = _rebuiltIndex(prefs)..remove(key);
+    index.add(key);
     while (index.length > maxPacks) {
       final evicted = index.removeAt(0);
-      _forgetQuiz(evicted);
-      await prefs.remove('$_packPrefix$evicted');
+      final parsed = _parsePackKey(evicted);
+      if (parsed != null) {
+        _forgetPack(parsed.$1, parsed.$2);
+      } else {
+        _forgetQuiz(evicted.substring(_legacyPackPrefix.length));
+      }
+      // A refused removal leaves an orphan the next rebuild finds
+      // again at the front of the shelf; it is not lost track of.
+      await prefs.remove(evicted);
     }
+    // A refused index write likewise heals on the next save's
+    // rebuild from the stored rows.
     await prefs.setString(_indexKey, jsonEncode(index));
     // The pack just written is the one the next taps will judge with;
     // serving it from memory skips the first decode too. Only when it
@@ -262,13 +372,34 @@ class QuizOfflinePackStore {
     _remember(raw, pack);
   }
 
+  QuizOfflinePack? _tryDecode(String raw) {
+    try {
+      final decoded = jsonDecode(_decode(raw));
+      if (decoded is Map) {
+        return QuizOfflinePack.fromMap(Map<String, dynamic>.from(decoded));
+      }
+    } catch (_) {}
+    return null;
+  }
+
   /// The pack for [quizId] if this account entered it recently enough.
-  Future<QuizOfflinePack?> load(String quizId, String ownerUid) async {
+  Future<QuizOfflinePack?> load(String quizId, String ownerUid) =>
+      _load(quizId, ownerUid, retried: false);
+
+  Future<QuizOfflinePack?> _load(String quizId, String ownerUid,
+      {required bool retried}) async {
     if (quizId.isEmpty || ownerUid.isEmpty) return null;
+    final generation = _generation;
     final prefs = await _prefs();
-    final raw = prefs.getString('$_packPrefix$quizId');
+    // This account's slot first, then the legacy per-quiz slot.
+    var key = _packKey(ownerUid, quizId);
+    var raw = prefs.getString(key);
     if (raw == null || raw.isEmpty) {
-      _forgetQuiz(quizId);
+      key = '$_legacyPackPrefix$quizId';
+      raw = prefs.getString(key);
+    }
+    if (raw == null || raw.isEmpty) {
+      _forgetPack(quizId, ownerUid);
       return null;
     }
     final cached = _cache[(quizId, ownerUid)];
@@ -277,7 +408,10 @@ class QuizOfflinePackStore {
       // decode: a pack that crosses the week while the app stays open
       // still leaves, key and all.
       if (_expired(cached.pack)) {
-        await _removePack(prefs, quizId);
+        if (!await _removePackIfUnchanged(key, raw, quizId, ownerUid) &&
+            !retried) {
+          return _load(quizId, ownerUid, retried: true);
+        }
         return null;
       }
       return cached.pack;
@@ -287,58 +421,84 @@ class QuizOfflinePackStore {
       // clear, a tamper): the decoded copy no longer describes it.
       _cache.remove((quizId, ownerUid));
     }
-    QuizOfflinePack? pack;
-    try {
-      final decoded = jsonDecode(_decode(raw));
-      if (decoded is Map) {
-        pack = QuizOfflinePack.fromMap(Map<String, dynamic>.from(decoded));
-      }
-    } catch (_) {
-      pack = null;
-    }
+    final pack = _tryDecode(raw);
     if (pack == null || pack.quizId != quizId) {
       // Corrupt or mismatched row: take the key material off the
       // phone instead of leaving it for a later load to trip over.
-      await _removePack(prefs, quizId);
+      if (!await _removePackIfUnchanged(key, raw, quizId, ownerUid) &&
+          !retried) {
+        return _load(quizId, ownerUid, retried: true);
+      }
       return null;
     }
-    // Another account's pack is never cached under this account's
-    // key, and never served to it.
+    // Another account's pack (only reachable via the legacy slot)
+    // is never cached under this account's key, never served to
+    // it, and never deleted by it: it stays for its owner.
     if (pack.ownerUid != ownerUid) return null;
     if (_expired(pack)) {
-      await _removePack(prefs, quizId);
+      if (!await _removePackIfUnchanged(key, raw, quizId, ownerUid) &&
+          !retried) {
+        return _load(quizId, ownerUid, retried: true);
+      }
       return null;
+    }
+    // A save/clear that ran while this load was in flight wins: if
+    // the stored row is no longer the one decoded, do not serve or
+    // re-cache it (a clear must not be undone by a slow load).
+    if (generation != _generation && prefs.getString(key) != raw) {
+      return retried ? null : _load(quizId, ownerUid, retried: true);
     }
     _remember(raw, pack);
     return pack;
   }
 
-  Future<void> _removePack(SharedPreferences prefs, String quizId) async {
-    _forgetQuiz(quizId);
-    await prefs.remove('$_packPrefix$quizId');
-    final index = await _index(prefs);
-    if (index.remove(quizId)) {
-      await prefs.setString(_indexKey, jsonEncode(index));
-    }
+  /// Removes one pack row, serialized with save/clear in this
+  /// isolate and locked across isolates, re-checking after a
+  /// reload that the row is still the one the caller judged: a
+  /// fresh pack saved meanwhile (same quiz re-entered) must not be
+  /// deleted by a load that read the expired/corrupt predecessor.
+  /// False when the row changed and nothing was removed.
+  Future<bool> _removePackIfUnchanged(
+      String key, String expectedRaw, String quizId, String ownerUid) {
+    return _serialized(() => QsStorageLock.run(() async {
+          final prefs = await _prefs();
+          try {
+            await prefs.reload();
+          } catch (_) {}
+          if (prefs.getString(key) != expectedRaw) return false;
+          _forgetPack(quizId, ownerUid);
+          final removed = await prefs.remove(key);
+          // Rebuild the index from stored rows either way: it heals
+          // a corrupt index, and if the removal was refused the row
+          // stays indexed (front-of-shelf orphan) instead of lost.
+          await prefs.setString(
+              _indexKey,
+              jsonEncode(_rebuiltIndex(prefs,
+                  excludeKey: removed ? key : null)));
+          return removed;
+        }));
   }
 
   /// Sign-out takes every key off the phone with it.
-  Future<void> clearAll() => _serialized(_clearAll);
+  Future<void> clearAll() =>
+      _serialized(() => QsStorageLock.run(_clearAll));
 
   Future<void> _clearAll() async {
+    _generation++;
     // Memory first: even if a preferences write below fails, no
     // decoded key survives sign-out in this process.
     _cache.clear();
     final prefs = await _prefs();
-    for (final quizId in await _index(prefs)) {
-      await prefs.remove('$_packPrefix$quizId');
-    }
-    // Orphans too: a pack written just before a kill (or after the
-    // index was lost) is not in the index, but load() would still
-    // find it by quiz id — sign-out must not leave answer keys
-    // behind just because the index never recorded them.
+    try {
+      await prefs.reload();
+    } catch (_) {}
+    // Every pack row actually stored, indexed or orphan (a pack
+    // written just before a kill, or after the index was lost):
+    // sign-out must not leave answer keys behind just because the
+    // index never recorded them. A refused removal stays findable
+    // by the next clear/save scan, and the index goes last.
     for (final key in prefs.getKeys().toList()) {
-      if (key.startsWith(_packPrefix)) await prefs.remove(key);
+      if (_isPackKey(key)) await prefs.remove(key);
     }
     await prefs.remove(_indexKey);
   }

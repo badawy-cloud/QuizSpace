@@ -63,7 +63,7 @@ void main() {
   group('drive backup naming matches the website', () {
     test('file name and description', () {
       expect(backupFileName(DateTime(2026, 12, 20, 14, 5)),
-          'quiz-space-backup-2026-12-20-1405.json');
+          'quiz-space-backup-2026-12-20-140500.json');
       final description = backupDescription({
         'createdAt': '2026-12-20T12:05:00Z',
         'quizzes': [

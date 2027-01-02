@@ -82,7 +82,6 @@ class BackgroundSyncScheduler {
   /// Asks for one expedited pass as soon as there is a network —
   /// called when something queues, so a result played offline syncs
   /// when connectivity returns even if the app is closed by then.
-  /// `keep` coalesces a burst of enqueues into the pending pass.
   static void scheduleExpedited() {
     if (kIsWeb) return;
     unawaited(() async {
@@ -91,11 +90,12 @@ class BackgroundSyncScheduler {
       // One failed initialize at launch used to disable background
       // sync for the whole session silently: retry it here, where
       // work is actually being asked for. Only WorkManager itself
-      // gates this pass — a refused periodic registration does not.
-      if (!_initialized) {
+      // gates this pass — a refused periodic registration does not,
+      // but a failed periodic registration is retried here too, so
+      // it does not stay broken until the next cold launch.
+      if (!_initialized || !_periodicRegistered) {
         final dispatcher = _dispatcher;
-        if (dispatcher == null) return;
-        await initialize(dispatcher);
+        if (dispatcher != null) await initialize(dispatcher);
         if (!_initialized) return;
       }
       try {
@@ -103,7 +103,13 @@ class BackgroundSyncScheduler {
           expeditedUniqueName,
           taskName,
           constraints: Constraints(networkType: NetworkType.connected),
-          existingWorkPolicy: ExistingWorkPolicy.keep,
+          // `update` maps to Android's appendOrReplace: a wake-up
+          // asked for while a pass is already running queues one
+          // more pass behind it instead of being dropped by `keep`
+          // (the running pass may have already read the outbox
+          // before this intent queued). A burst still coalesces:
+          // appendOrReplace keeps at most one pending successor.
+          existingWorkPolicy: ExistingWorkPolicy.update,
           // workmanager 0.9.0+2 has no expedited flag; a one-off task
           // with a network constraint is the closest the pinned API
           // offers, and it still runs while the app is closed.
@@ -112,5 +118,21 @@ class BackgroundSyncScheduler {
         );
       } catch (_) {}
     }());
+  }
+
+  /// Cancels the pending expedited pass (sign-out): the account
+  /// that queued it is leaving, and the pass would wake only to
+  /// find nobody — or the next account — signed in. The periodic
+  /// pass stays registered; it no-ops signed out and serves
+  /// whoever signs in next. Queued events themselves stay in the
+  /// outbox for their owner.
+  static Future<void> cancelExpedited() async {
+    if (kIsWeb) return;
+    try {
+      await Workmanager().cancelByUniqueName(expeditedUniqueName);
+    } catch (_) {
+      // Scheduling must never trap a sign-out; a stray pass that
+      // survives re-checks the signed-in account before sending.
+    }
   }
 }

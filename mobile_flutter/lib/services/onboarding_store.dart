@@ -62,8 +62,27 @@ class OnboardingStore {
     }
   }
 
+  // Typed reads that survive a value stored under the wrong type
+  // (an older build, a hand-edited backup): getString/getBool throw
+  // on a type mismatch, and that used to take the whole read down.
+  static String _string(SharedPreferences? prefs, String key) {
+    try {
+      return prefs?.getString(key) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static bool _bool(SharedPreferences? prefs, String key) {
+    try {
+      return prefs?.getBool(key) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// True once the sheet was saved or skipped on this device.
-  Future<bool> isDone() async => (await _prefs())?.getBool(_doneKey) ?? false;
+  Future<bool> isDone() async => _bool(await _prefs(), _doneKey);
 
   /// Records the answers locally and marks the sheet done. A non-empty
   /// name also becomes the pending display name for the first verified
@@ -96,22 +115,29 @@ class OnboardingStore {
   Future<OnboardingAnswers> answers() async {
     final prefs = await _prefs();
     return OnboardingAnswers(
-      name: prefs?.getString(_nameKey) ?? '',
-      gender: prefs?.getString(_genderKey) ?? '',
-      birthdate: prefs?.getString(_birthdateKey) ?? '',
-      email: prefs?.getString(_emailKey) ?? '',
+      name: _string(prefs, _nameKey),
+      gender: _string(prefs, _genderKey),
+      birthdate: _string(prefs, _birthdateKey),
+      email: _string(prefs, _emailKey),
     );
   }
 
   /// Answers for [email] only. A mismatch means they belong to a
   /// different sign-up on this device: they are dropped, never
   /// applied. Legacy answers captured before the stamp existed carry
-  /// no email and are honoured once, as before.
+  /// no email, so they cannot be proven to belong to this account
+  /// either — they are dropped, not honoured for whoever asks first.
   Future<OnboardingAnswers> answersFor(String? email) async {
     final stored = await answers();
-    if (stored.email.isEmpty) return stored;
-    if (stored.email == _normalizeEmail(email)) return stored;
-    await clearAnswers();
+    if (stored.email.isNotEmpty && stored.email == _normalizeEmail(email)) {
+      return stored;
+    }
+    if (stored.email.isNotEmpty ||
+        stored.name.isNotEmpty ||
+        stored.gender.isNotEmpty ||
+        stored.birthdate.isNotEmpty) {
+      await clearAnswers();
+    }
     return const OnboardingAnswers();
   }
 
@@ -121,15 +147,16 @@ class OnboardingStore {
   /// renaming the wrong account.
   Future<String?> pendingName({String? email}) async {
     final prefs = await _prefs();
-    final stamped = prefs?.getString(_emailKey) ?? '';
-    if (email != null &&
-        stamped.isNotEmpty &&
-        stamped != _normalizeEmail(email)) {
+    final stamped = _string(prefs, _emailKey);
+    // Stamped for another sign-up — or unstamped legacy, which proves
+    // nothing about whose name this is. Either way it must not rename
+    // the account asking.
+    if (email != null && stamped != _normalizeEmail(email)) {
       await clearAnswers();
       return null;
     }
-    final name = prefs?.getString(_pendingNameKey)?.trim();
-    return (name == null || name.isEmpty) ? null : name;
+    final name = _string(prefs, _pendingNameKey).trim();
+    return name.isEmpty ? null : name;
   }
 
   Future<void> clearPendingName() async {

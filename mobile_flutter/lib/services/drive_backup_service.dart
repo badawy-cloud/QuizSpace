@@ -6,9 +6,12 @@
 // Note: drive.file visibility is per OAuth client, so copies the
 // website created may not list here (different Google client) — the
 // file format is identical and local export/import bridges the two.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:firebase_auth/firebase_auth.dart' as firebase;
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../security/pinned_http.dart';
@@ -52,7 +55,54 @@ class DriveBackupService {
   String? _folderId;
   bool _initialized = false;
 
+  /// The Quiz Space account this Drive token was connected under.
+  /// The token used to float free of the account: connect as A,
+  /// switch to B on the same phone, and B's backup landed in A's
+  /// Drive (or A's backup restored into B). Now the connection is
+  /// stamped at connect, dropped the moment auth changes away, and
+  /// rechecked before every upload/restore.
+  String? _boundUid;
+  StreamSubscription<firebase.User?>? _authSub;
+
   bool get connected => _accessToken != null;
+
+  /// Largest backup accepted back from Drive. A restore file is
+  /// JSON of quizzes/attempts; anything past this is not one of
+  /// ours, and streaming it unbounded into memory helps nobody.
+  static const int maxDownloadBytes = 32 * 1024 * 1024;
+
+  static String _currentUid() {
+    try {
+      return firebase.FirebaseAuth.instance.currentUser?.uid ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Throws (and disconnects) unless the signed-in account is still
+  /// the one that connected Drive.
+  void _assertBoundAccount() {
+    final bound = _boundUid;
+    if (bound == null || bound.isEmpty || _currentUid() != bound) {
+      disconnect();
+      throw const DriveBackupException(
+          'اتغيّر الحساب المسجل، فاتفصل Drive حفاظًا على نسخك. اربطه من جديد بالحساب الحالي.');
+    }
+  }
+
+  void _watchAuth() {
+    _authSub?.cancel();
+    try {
+      _authSub = firebase.FirebaseAuth.instance.authStateChanges().listen(
+        (user) {
+          if (_boundUid != null && user?.uid != _boundUid) disconnect();
+        },
+        onError: (_) {},
+      );
+    } catch (_) {
+      // No Firebase yet: the per-call recheck still guards.
+    }
+  }
 
   Future<void> _ensureInitialized() async {
     if (_initialized) return;
@@ -67,6 +117,11 @@ class DriveBackupService {
   /// Asks Google for the drive.file scope. The member picks the account
   /// and can refuse; nothing is stored server-side.
   Future<void> connect() async {
+    final uid = _currentUid();
+    if (uid.isEmpty) {
+      throw const DriveBackupException(
+          'سجّل دخولك لحسابك الأول، وبعدين اربط Google Drive.');
+    }
     await _ensureInitialized();
     try {
       final authorization = await GoogleSignIn.instance.authorizationClient
@@ -81,15 +136,34 @@ class DriveBackupService {
       });
     }
     if (_accessToken == null || _accessToken!.isEmpty) {
+      _accessToken = null;
       throw const DriveBackupException(
           'لم تُمنح صلاحية الوصول إلى Google Drive، فلم يُحفظ شيء.');
     }
-    _folderId = await _ensureFolder();
+    // Stamp before the folder round-trip, and clear everything if
+    // that fails: a half-connected token left standing read as
+    // "connected" in the UI and failed later, mid-backup.
+    _boundUid = uid;
+    try {
+      _folderId = await _ensureFolder();
+    } catch (_) {
+      disconnect();
+      rethrow;
+    }
+    if (_currentUid() != uid) {
+      disconnect();
+      throw const DriveBackupException(
+          'اتغيّر الحساب أثناء ربط Drive، فما اتربطش. جرّب تاني بالحساب الحالي.');
+    }
+    _watchAuth();
   }
 
   void disconnect() {
     _accessToken = null;
     _folderId = null;
+    _boundUid = null;
+    _authSub?.cancel();
+    _authSub = null;
   }
 
   Future<Map<String, dynamic>> _request(
@@ -106,7 +180,8 @@ class DriveBackupService {
     final client =
         createPinnedHttpClient(connectionTimeout: const Duration(seconds: 8));
     try {
-      final request = await client.openUrl(method, uri)
+      final request = await client
+          .openUrl(method, uri)
           .timeout(const Duration(seconds: 15));
       request.headers
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
@@ -174,9 +249,10 @@ class DriveBackupService {
   }
 
   Future<List<DriveBackupFileInfo>> listBackups() async {
+    _assertBoundAccount();
     _folderId ??= await _ensureFolder();
-    final query = Uri.encodeQueryComponent(
-        "'$_folderId' in parents and trashed = false");
+    final query =
+        Uri.encodeQueryComponent("'$_folderId' in parents and trashed = false");
     final body = await _request(
       'GET',
       Uri.parse(
@@ -201,8 +277,15 @@ class DriveBackupService {
     required String description,
     required String jsonText,
   }) async {
+    _assertBoundAccount();
     _folderId ??= await _ensureFolder();
-    const boundary = 'quiz-space-backup-boundary';
+    _assertBoundAccount();
+    // Random per upload: a fixed boundary appearing inside the
+    // backup JSON (a quiz about multipart, say) would split the
+    // part early and corrupt the file.
+    final random = Random.secure();
+    final boundary = 'quiz-space-backup-'
+        '${List.generate(24, (_) => random.nextInt(16).toRadixString(16)).join()}';
     final metadata = jsonEncode({
       'name': fileName,
       'description': description,
@@ -227,6 +310,7 @@ class DriveBackupService {
   }
 
   Future<String> downloadBackup(String fileId) async {
+    _assertBoundAccount();
     final token = _accessToken;
     if (token == null) {
       throw const DriveBackupException('اربط Google Drive الأول.');
@@ -240,12 +324,24 @@ class DriveBackupService {
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       final response =
           await request.close().timeout(const Duration(seconds: 30));
-      final text = await response.transform(utf8.decoder).join();
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw const DriveBackupException(
             'تعذر تنزيل النسخة من Drive. حاول مرة أخرى.');
       }
-      return text;
+      if (response.contentLength > maxDownloadBytes) {
+        throw const DriveBackupException(
+            'الملف ده أكبر من أي نسخة احتياطية متوقعة، فما اتنزّلش.');
+      }
+      // Stream with a hard cap: content-length can lie or be absent.
+      final bytes = <int>[];
+      await for (final chunk in response) {
+        bytes.addAll(chunk);
+        if (bytes.length > maxDownloadBytes) {
+          throw const DriveBackupException(
+              'الملف ده أكبر من أي نسخة احتياطية متوقعة، فما اتنزّلش.');
+        }
+      }
+      return utf8.decode(bytes);
     } on DriveBackupException {
       rethrow;
     } on SocketException {
@@ -257,11 +353,12 @@ class DriveBackupService {
   }
 }
 
-/// quiz-space-backup-2026-12-20-1405.json — same name the website writes.
+/// quiz-space-backup-2026-12-20-140507.json — seconds included so two
+/// backups inside one minute are two files, not a name collision.
 String backupFileName(DateTime at) {
   String pad(int value) => value.toString().padLeft(2, '0');
   return 'quiz-space-backup-${at.year}-${pad(at.month)}-${pad(at.day)}-'
-      '${pad(at.hour)}${pad(at.minute)}.json';
+      '${pad(at.hour)}${pad(at.minute)}${pad(at.second)}.json';
 }
 
 String backupDescription(Map<String, dynamic> snapshot) {

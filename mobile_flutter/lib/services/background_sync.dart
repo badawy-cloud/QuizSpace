@@ -69,13 +69,51 @@ Future<bool> runBackgroundSyncPass() async {
     supabaseUrl: supabaseUrl,
     supabaseAnonKey: supabaseAnonKey,
   );
+  // The queue re-checks its owner before every event (the
+  // repository's ownerStillActive guard, plus each handler's own
+  // expected-uid guard), so an account switch mid-pass stops the
+  // flush instead of sending the old account's events under the
+  // new token. Re-check here too before the refresh reads, which
+  // answer for whoever is signed in now.
   final judged = await OfflineQueue.instance.flush(user.uid, force: true);
+  if (firebase.FirebaseAuth.instance.currentUser?.uid != user.uid) {
+    return true;
+  }
   final refreshed = await repository.refreshReadStateCaches();
   if (kDebugMode) {
     debugPrint('background sync: judged=$judged refreshed=$refreshed');
   }
-  // Work remains only if events are still queued for this account;
-  // asking for a retry then is right, and pointless otherwise.
+  if (firebase.FirebaseAuth.instance.currentUser?.uid != user.uid) {
+    return true;
+  }
   final remaining = await OfflineQueue.instance.pendingFor(user.uid);
-  return remaining.isEmpty;
+  final nowMs = DateTime.now().millisecondsSinceEpoch;
+  return !backgroundPassShouldRetry(
+    remainingCount: remaining.length,
+    dueRemainingCount:
+        remaining.where((event) => event.nextAttemptAtMs <= nowMs).length,
+    refreshedCount: refreshed,
+  );
+}
+
+/// Whether a finished pass should ask WorkManager to retry it.
+///
+/// - Events still due (queued during the pass, or never attempted):
+///   retry, they can land now.
+/// - Queue empty but every refresh read failed: retry — the pass
+///   proved nothing about the road, and reporting success used to
+///   leave the caches stale until the next periodic pass.
+/// - Events remain but all are backing off until a future time:
+///   do not force-retry. The retry would re-run the pass with a
+///   forced flush and defeat the very backoff those events are
+///   serving; the periodic pass (and their own clocks) cover them.
+@visibleForTesting
+bool backgroundPassShouldRetry({
+  required int remainingCount,
+  required int dueRemainingCount,
+  required int refreshedCount,
+}) {
+  if (dueRemainingCount > 0) return true;
+  if (remainingCount > 0) return false;
+  return refreshedCount == 0;
 }

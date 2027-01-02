@@ -108,13 +108,16 @@ class CreatorDraft {
 class CreatorDraftStore {
   const CreatorDraftStore();
 
-  /// The pre-owner-scoping key: one slot for whoever held the phone, so a
-  /// draft written by one account could be offered to the next account
-  /// that opened the creator without a clean sign-out in between (a
-  /// revoked session, an account switch). Kept only so [load] can claim
-  /// a still-standing draft for the signed-in member once, then it is
-  /// gone for good.
+  /// The pre-owner-scoping key: one slot for whoever held the phone.
+  /// It carries no owner, so whoever signs in next cannot be proven
+  /// to be its writer — claiming it for them offered one account's
+  /// unfinished quiz to the next. [load] deletes it unread instead.
   static const legacyKey = 'qs_creator_draft_v1';
+
+  /// Ceiling on the stored draft. Question maps can carry pasted
+  /// image data; an unbounded autosave bloats (and can wedge) the
+  /// preferences file every other store shares.
+  static const int maxStoredBytes = 1024 * 1024;
 
   /// Drafts live per member, like the stored extraction job: one member
   /// never resumes — or publishes — another member's unfinished quiz,
@@ -146,7 +149,30 @@ class CreatorDraftStore {
       await prefs.remove(legacyKey);
       return;
     }
-    await prefs.setString(keyFor(memberId), jsonEncode(draft.toJson()));
+    var questions = draft.questions;
+    var dropped = draft.droppedQuestionCount;
+    var encoded = jsonEncode(draft.toJson());
+    // Shed questions from the end (counted, so the restore notice
+    // discloses them) until the draft fits; a draft whose text alone
+    // busts the cap is not stored at all.
+    while (
+        utf8.encode(encoded).length > maxStoredBytes && questions.isNotEmpty) {
+      questions = questions.sublist(0, questions.length - 1);
+      dropped++;
+      encoded = jsonEncode(CreatorDraft(
+        title: draft.title,
+        description: draft.description,
+        category: draft.category,
+        timeLimit: draft.timeLimit,
+        essayGradingMode: draft.essayGradingMode,
+        coverUrl: draft.coverUrl,
+        questions: questions,
+        savedAt: draft.savedAt,
+        droppedQuestionCount: dropped,
+      ).toJson());
+    }
+    if (utf8.encode(encoded).length > maxStoredBytes) return;
+    await prefs.setString(keyFor(memberId), encoded);
   }
 
   CreatorDraft? _decode(String? raw) {
@@ -166,20 +192,10 @@ class CreatorDraftStore {
     if (memberId.trim().isEmpty) return null;
     final prefs = await _prefs();
     if (prefs == null) return null;
-    final own = _decode(prefs.getString(keyFor(memberId)));
-    if (own != null) return own;
-    // One-time claim of a draft saved before owner-scoping. Sign-out used
-    // to clear that slot, so a draft still standing there belongs to the
-    // account that never signed out — the one signed in now. Move it
-    // under this member's key and delete the shared slot either way, so
-    // it can never be offered to a second account.
-    final legacyRaw = prefs.getString(legacyKey);
-    if (legacyRaw == null) return null;
-    await prefs.remove(legacyKey);
-    final legacy = _decode(legacyRaw);
-    if (legacy == null) return null;
-    await prefs.setString(keyFor(memberId), legacyRaw);
-    return legacy;
+    // The legacy slot is unowned: delete it unread, never claim it
+    // for whoever happens to sign in next.
+    if (prefs.containsKey(legacyKey)) await prefs.remove(legacyKey);
+    return _decode(prefs.getString(keyFor(memberId)));
   }
 
   Future<void> clear({String memberId = ''}) async {

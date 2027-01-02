@@ -39,8 +39,14 @@ class StudySubjectsStore {
       _injectedPrefs ?? await SharedPreferences.getInstance();
 
   /// The last payload the server actually sent this account, with when.
+  /// When [month] is given the copy must be that month's: last month's
+  /// subjects drawn as this month's (offline, at a month boundary)
+  /// would tick materials that are not on screen anymore. A copy
+  /// saved before months were stamped cannot prove its month and is
+  /// ignored the same way.
   Future<({Map<String, dynamic> payload, DateTime savedAt})?> loadCache(
-      String uid) async {
+      String uid,
+      {String? month}) async {
     if (uid.trim().isEmpty) return null;
     try {
       final prefs = await _prefs();
@@ -48,6 +54,9 @@ class StudySubjectsStore {
       if (raw == null || raw.isEmpty) return null;
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
+      if (month != null && decoded['month']?.toString() != month) {
+        return null;
+      }
       final payload = decoded['payload'];
       final savedAt = DateTime.tryParse((decoded['saved_at'] ?? '').toString());
       if (payload is! Map || savedAt == null) return null;
@@ -61,7 +70,8 @@ class StudySubjectsStore {
     }
   }
 
-  Future<void> saveCache(String uid, Map<String, dynamic> payload) async {
+  Future<void> saveCache(String uid, Map<String, dynamic> payload,
+      {String? month}) async {
     if (uid.trim().isEmpty) return;
     try {
       final prefs = await _prefs();
@@ -69,6 +79,7 @@ class StudySubjectsStore {
         cacheKeyFor(uid.trim()),
         jsonEncode({
           'saved_at': DateTime.now().toIso8601String(),
+          if (month != null) 'month': month,
           'payload': payload,
         }),
       );
@@ -77,7 +88,12 @@ class StudySubjectsStore {
     }
   }
 
-  /// Pending completion toggles by material id.
+  /// A queued tick older than this is dead: the material has long
+  /// since been settled some other way, and landing a month-old tick
+  /// on a fresh open would flip a state the member no longer means.
+  static const Duration pendingMaxAge = Duration(days: 30);
+
+  /// Pending completion toggles by material id, expired ones dropped.
   Future<Map<String, PendingCompletion>> loadPending(String uid) async {
     if (uid.trim().isEmpty) return const {};
     try {
@@ -86,10 +102,13 @@ class StudySubjectsStore {
       if (raw == null || raw.isEmpty) return const {};
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return const {};
+      final now = DateTime.now();
       return {
         for (final entry in decoded.entries)
-          if (PendingCompletion.fromJson(entry.value) != null)
-            entry.key.toString(): PendingCompletion.fromJson(entry.value)!,
+          if (PendingCompletion.fromJson(entry.value) case final pending?
+              when now.difference(pending.queuedAt) <= pendingMaxAge &&
+                  !pending.queuedAt.isAfter(now.add(const Duration(days: 1))))
+            entry.key.toString(): pending,
       };
     } catch (_) {
       return const {};

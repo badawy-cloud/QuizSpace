@@ -72,7 +72,24 @@ class ProfileStore {
   Future<Map<String, dynamic>?> _load({String? ownerUid}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final owner = (ownerUid ?? prefs.getString(_ownerKey) ?? '').trim();
+      var owner = (ownerUid ?? '').trim();
+      if (owner.isEmpty) {
+        // Last-owner fallback, only while no account is known to be
+        // signed in: if Firebase already has a user and it is not
+        // the last owner, serving that slot would draw the previous
+        // account's profile for this one. Before Firebase is ready
+        // (cold start, tests) there is no session to compare against
+        // and the cached copy still draws, as before.
+        owner = (prefs.getString(_ownerKey) ?? '').trim();
+        try {
+          final signedIn = firebase.FirebaseAuth.instance.currentUser?.uid;
+          if (signedIn != null && signedIn.isNotEmpty && signedIn != owner) {
+            return null;
+          }
+        } catch (_) {
+          // No Firebase yet: the fallback stands.
+        }
+      }
       if (owner.isEmpty) return null;
       final raw = prefs.getString(_keyFor(owner));
       if (raw == null || raw.trim().isEmpty) return null;

@@ -138,7 +138,7 @@ void main() {
       expect((await store.load(memberId: 'member-b'))?.title, 'ب');
     });
 
-    test('a pre-scoping draft is claimed once, then never offered again',
+    test('a pre-scoping draft is deleted, never claimed by the next member',
         () async {
       SharedPreferences.setMockInitialValues({
         CreatorDraftStore.legacyKey:
@@ -148,10 +148,9 @@ void main() {
                 '"saved_at":"2026-12-31T00:00:00.000"}',
       });
       const store = CreatorDraftStore();
-      expect((await store.load(memberId: 'member-a'))?.title, 'قديمة');
-      // Claimed under member-a: member-b must not see it now.
+      // Unowned legacy draft: ownership cannot be proven, so nobody gets it.
+      expect(await store.load(memberId: 'member-a'), isNull);
       expect(await store.load(memberId: 'member-b'), isNull);
-      expect((await store.load(memberId: 'member-a'))?.title, 'قديمة');
     });
   });
 }

@@ -150,6 +150,20 @@ class _StudyHubScreenState extends State<StudyHubScreen> {
     );
   }
 
+  /// Polls briefly for the Firebase session to restore. Returns ''
+  /// if it never settles in the window — the next load retries, and
+  /// nothing is ever keyed by the app uid in the meantime.
+  Future<String> _waitForFirebaseUid() async {
+    for (var attempt = 0; attempt < 20; attempt++) {
+      final uid =
+          widget.uidOverride ?? widget.repository.currentUser?.uid ?? '';
+      if (uid.trim().isNotEmpty) return uid.trim();
+      if (!mounted) return '';
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    return '';
+  }
+
   Future<void> _bootstrap() async {
     final saved = await _store.load(_uid);
     if (!mounted) return;
@@ -185,14 +199,22 @@ class _StudyHubScreenState extends State<StudyHubScreen> {
     final errors = results[2] as List<ErrorBankItem>?;
     final analytics = results[3] as AnalyticsDepth?;
 
-    // The profile names the account even when Firebase was not ready
-    // at first frame; the saved plan is per-uid, so settle it now.
-    if (_uid.isEmpty && profile != null && profile.id.isNotEmpty) {
-      _uid = profile.id;
-      unawaited(_subjects.setUid(_uid));
-      final saved = await _store.load(_uid);
+    // The saved plan and subjects are keyed by the Firebase uid
+    // only. This used to fall back to profile.id (the app uid) when
+    // Firebase was not ready at first frame, splitting one account's
+    // «مذاكرتي» across two namespaces depending on which uid won the
+    // race. Wait for the Firebase uid instead; until it settles the
+    // stores read and write nothing.
+    if (_uid.isEmpty && profile != null) {
+      final settled = await _waitForFirebaseUid();
       if (!mounted || generation != _loadGeneration) return;
-      if (saved.plan != null || saved.hasSnapshot) _state = saved;
+      if (settled.isNotEmpty) {
+        _uid = settled;
+        unawaited(_subjects.setUid(_uid));
+        final saved = await _store.load(_uid);
+        if (!mounted || generation != _loadGeneration) return;
+        if (saved.plan != null || saved.hasSnapshot) _state = saved;
+      }
     }
 
     setState(() {

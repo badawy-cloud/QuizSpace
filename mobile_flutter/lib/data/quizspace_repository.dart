@@ -108,6 +108,49 @@ class OfflineNetworkException extends MobileSessionException {
   final bool ambiguous;
 }
 
+/// HTTP statuses that say "not now", never "this event is wrong":
+/// an expired/refused session (401/403), a request timeout (408),
+/// rate limiting (429) and every 5xx are the road or the server
+/// stumbling, so a queued event retries uncounted instead of burning
+/// its drop ceiling while the member can do nothing about it. Only a
+/// stable validation refusal (the other 4xx, with the server's own
+/// refusal code) counts toward the ceiling.
+@visibleForTesting
+bool isTransientSyncStatusCode(int statusCode) =>
+    statusCode == 401 ||
+    statusCode == 403 ||
+    statusCode == 408 ||
+    statusCode == 429 ||
+    statusCode >= 500;
+
+/// How one failed flush send classifies. Transport-shaped failures —
+/// offline, handshake, a truncated/unparseable reply, a hung call
+/// timing out, and any FirebaseAuth failure while fetching the token
+/// (the session may simply need its next refresh) — are uncounted
+/// [OfflineFlushOutcome.retryLater]. A judged server refusal counts;
+/// so does an unknown error, which is a poison event, not a closed
+/// road, and must eventually drop.
+@visibleForTesting
+OfflineFlushOutcome syncFlushOutcomeForError(Object error) {
+  if (error is OfflineNetworkException) {
+    return OfflineFlushOutcome.retryLater;
+  }
+  if (error is MobileSessionException) {
+    return error.transient
+        ? OfflineFlushOutcome.retryLater
+        : OfflineFlushOutcome.retryLaterCounted;
+  }
+  if (error is HandshakeException ||
+      error is FormatException ||
+      error is TimeoutException ||
+      error is SocketException ||
+      error is HttpException ||
+      error is firebase.FirebaseAuthException) {
+    return OfflineFlushOutcome.retryLater;
+  }
+  return OfflineFlushOutcome.retryLaterCounted;
+}
+
 enum MobileAuthNoticeKind { success, error }
 
 /// The server's Arabic sentence when it sent one, else [fallback]: a raw
@@ -197,14 +240,66 @@ class QuizSpaceRepository {
     // signs in mid-pass: the handlers below send with the current
     // account's token, never the event owner's.
     OfflineQueue.instance.ownerStillActive = (uid) => _currentUid == uid;
-    ConnectivityService.instance.online.addListener(_onConnectivityChanged);
+    // One listener for the process, delegating to the newest
+    // repository: every instance used to add its own listener to the
+    // singleton and none was ever removed, so each repository the
+    // app built (shell, background pass, tests) force-flushed again
+    // on every reconnect for the rest of the process.
+    _activeRepository = this;
+    if (!_connectivityListenerRegistered) {
+      _connectivityListenerRegistered = true;
+      ConnectivityService.instance.online
+          .addListener(_onConnectivityChangedStatic);
+      ConnectivityService.instance.trafficOnlineTick
+          .addListener(_onTrafficOnlineStatic);
+    }
   }
+
+  /// Newest notification this account has actually seen on screen,
+  /// captured when the inbox loads. A queued mark-all carries it as
+  /// its cutoff, so a late background flush cannot mark read a
+  /// notification that arrived after the member tapped «الكل» and
+  /// was never seen. The server may ignore the cutoff fields today;
+  /// carrying them is harmless and lets it honour them later.
+  ({String uid, String id, String createdAt})? _newestSeenNotification;
+
+  /// Same cutoff per DM contact, captured when the conversation
+  /// loads.
+  final Map<String, ({String uid, String id, String createdAt})>
+      _newestSeenDmByContact = {};
+
+  static QuizSpaceRepository? _activeRepository;
+  static bool _connectivityListenerRegistered = false;
+
+  static void _onConnectivityChangedStatic() =>
+      _activeRepository?._onConnectivityChanged();
+
+  static void _onTrafficOnlineStatic() =>
+      _activeRepository?._onTrafficOnline();
 
   void _onConnectivityChanged() {
     if (!ConnectivityService.instance.isOnline) return;
     // Whatever changed while the road was closed (a plan bought on
     // the web, an offer ending) must not be answered by a TTL copy
     // from before the outage.
+    _clearReadCaches();
+    final uid = _currentUid;
+    if (uid == null || uid.isEmpty) return;
+    // A probe-only "online" (the site answered, the API has not) must
+    // not force-flush: when the API is the half that is down, the
+    // probe flipping back every few seconds used to re-send the
+    // whole outbox into the same wall and defeat every backoff
+    // clock. Due events still go; the rest wait for real traffic to
+    // prove the API road open ([_onTrafficOnline]) or their timer.
+    unawaited(OfflineQueue.instance.flush(uid,
+        force: ConnectivityService.instance.trafficConfirmedOnline));
+  }
+
+  /// Real API traffic just landed after a failure: now a force-flush
+  /// is earned, even if the probe had already flipped the banner
+  /// online (no value change, so [_onConnectivityChanged] never ran
+  /// for this transition).
+  void _onTrafficOnline() {
     _clearReadCaches();
     final uid = _currentUid;
     if (uid != null && uid.isNotEmpty) {
@@ -228,20 +323,11 @@ class QuizSpaceRepository {
         );
         // Paid, refused, or already judged under this key: finished.
         return OfflineFlushOutcome.done;
-      } on OfflineNetworkException {
-        // A timeout may mean the run already paid, but the replay
-        // presents the same idempotency key, so the server answers
-        // with the original outcome instead of paying twice. The old
-        // behaviour dropped the event here and lost real rewards.
-        return OfflineFlushOutcome.retryLater;
-      } on MobileSessionException catch (error) {
-        // A transient stumble (5xx, truncated reply) is the road, not
-        // a judgement on the event: counting it toward the drop
-        // ceiling deleted real results during a server outage, as
-        // force flushes on every resume burned the ceiling.
-        return error.transient
-            ? OfflineFlushOutcome.retryLater
-            : OfflineFlushOutcome.retryLaterCounted;
+      } catch (error) {
+        // Transient/transport failures retry uncounted; only a
+        // stable server refusal counts toward the drop ceiling
+        // (see [syncFlushOutcomeForError]).
+        return syncFlushOutcomeForError(error);
       }
     });
     queue.registerHandler('game_stars', (event) async {
@@ -255,19 +341,11 @@ class QuizSpaceRepository {
           expectedUid: event.ownerUid,
         );
         return OfflineFlushOutcome.done;
-      } on OfflineNetworkException {
-        // The award presents the same idempotency key on every replay, so
-        // the server answers with the original outcome instead of paying
-        // the completion's stars twice.
-        return OfflineFlushOutcome.retryLater;
-      } on MobileSessionException catch (error) {
-        // A transient stumble (5xx, truncated reply) is the road, not
-        // a judgement on the event: counting it toward the drop
-        // ceiling deleted real results during a server outage, as
-        // force flushes on every resume burned the ceiling.
-        return error.transient
-            ? OfflineFlushOutcome.retryLater
-            : OfflineFlushOutcome.retryLaterCounted;
+      } catch (error) {
+        // Transient/transport failures retry uncounted; only a
+        // stable server refusal counts toward the drop ceiling
+        // (see [syncFlushOutcomeForError]).
+        return syncFlushOutcomeForError(error);
       }
     });
     queue.registerHandler('secret_word_clear', (event) async {
@@ -283,16 +361,11 @@ class QuizSpaceRepository {
           expectedUid: event.ownerUid,
         );
         return OfflineFlushOutcome.done;
-      } on OfflineNetworkException {
-        return OfflineFlushOutcome.retryLater;
-      } on MobileSessionException catch (error) {
-        // A transient stumble (5xx, truncated reply) is the road, not
-        // a judgement on the event: counting it toward the drop
-        // ceiling deleted real results during a server outage, as
-        // force flushes on every resume burned the ceiling.
-        return error.transient
-            ? OfflineFlushOutcome.retryLater
-            : OfflineFlushOutcome.retryLaterCounted;
+      } catch (error) {
+        // Transient/transport failures retry uncounted; only a
+        // stable server refusal counts toward the drop ceiling
+        // (see [syncFlushOutcomeForError]).
+        return syncFlushOutcomeForError(error);
       }
     });
     queue.registerHandler('quiz_attempt', (event) async {
@@ -312,6 +385,7 @@ class QuizSpaceRepository {
           // for every attempt solved offline.
           rating: (event.payload['rating'] as num?)?.toInt(),
           feedback: (event.payload['feedback'] ?? '').toString(),
+          expectedUid: event.ownerUid,
           essayAnswers: {
             if (rawEssays is Map)
               for (final entry in rawEssays.entries)
@@ -320,17 +394,11 @@ class QuizSpaceRepository {
           },
         );
         return OfflineFlushOutcome.done;
-      } on OfflineNetworkException {
-        // The attempt key makes this replay idempotent on the server.
-        return OfflineFlushOutcome.retryLater;
-      } on MobileSessionException catch (error) {
-        // A transient stumble (5xx, truncated reply) is the road, not
-        // a judgement on the event: counting it toward the drop
-        // ceiling deleted real results during a server outage, as
-        // force flushes on every resume burned the ceiling.
-        return error.transient
-            ? OfflineFlushOutcome.retryLater
-            : OfflineFlushOutcome.retryLaterCounted;
+      } catch (error) {
+        // Transient/transport failures retry uncounted; only a
+        // stable server refusal counts toward the drop ceiling
+        // (see [syncFlushOutcomeForError]).
+        return syncFlushOutcomeForError(error);
       }
     });
 
@@ -343,46 +411,57 @@ class QuizSpaceRepository {
       try {
         await write();
         return OfflineFlushOutcome.done;
-      } on OfflineNetworkException {
-        return OfflineFlushOutcome.retryLater;
-      } on MobileSessionException catch (error) {
-        // A transient stumble (5xx, truncated reply) is the road, not
-        // a judgement on the event: counting it toward the drop
-        // ceiling deleted real results during a server outage, as
-        // force flushes on every resume burned the ceiling.
-        return error.transient
-            ? OfflineFlushOutcome.retryLater
-            : OfflineFlushOutcome.retryLaterCounted;
+      } catch (error) {
+        // Transient/transport failures retry uncounted; only a
+        // stable server refusal counts toward the drop ceiling
+        // (see [syncFlushOutcomeForError]).
+        return syncFlushOutcomeForError(error);
       }
     }
 
     queue.registerHandler(
         'notification_read',
         (event) => housekeeping(() => _markNotificationReadNow(
-            (event.payload['notification_id'] ?? '').toString())));
-    queue.registerHandler('notification_read_all',
-        (event) => housekeeping(_markAllNotificationsReadNow));
+            (event.payload['notification_id'] ?? '').toString(),
+            expectedUid: event.ownerUid)));
+    queue.registerHandler(
+        'notification_read_all',
+        (event) => housekeeping(() => _markAllNotificationsReadNow(
+              readUpToId: event.payload['read_up_to_id']?.toString(),
+              readUpToCreatedAt:
+                  event.payload['read_up_to_created_at']?.toString(),
+              expectedUid: event.ownerUid,
+            )));
     queue.registerHandler(
         'notification_dismiss',
         (event) => housekeeping(() => _dismissNotificationNow(
-            (event.payload['notification_id'] ?? '').toString())));
+            (event.payload['notification_id'] ?? '').toString(),
+            expectedUid: event.ownerUid)));
     queue.registerHandler(
         'dm_mark_read',
-        (event) => housekeeping(() =>
-            _markDmReadNow((event.payload['contact_id'] ?? '').toString())));
+        (event) => housekeeping(() => _markDmReadNow(
+              (event.payload['contact_id'] ?? '').toString(),
+              readUpToId: event.payload['read_up_to_id']?.toString(),
+              readUpToCreatedAt:
+                  event.payload['read_up_to_created_at']?.toString(),
+              expectedUid: event.ownerUid,
+            )));
     queue.registerHandler(
         'bookmark_add',
-        (event) => housekeeping(() =>
-            _addBookmarkNow((event.payload['quiz_id'] ?? '').toString())));
+        (event) => housekeeping(() => _addBookmarkNow(
+            (event.payload['quiz_id'] ?? '').toString(),
+            expectedUid: event.ownerUid)));
     queue.registerHandler(
         'bookmark_remove',
-        (event) => housekeeping(() =>
-            _removeBookmarkNow((event.payload['quiz_id'] ?? '').toString())));
+        (event) => housekeeping(() => _removeBookmarkNow(
+            (event.payload['quiz_id'] ?? '').toString(),
+            expectedUid: event.ownerUid)));
     queue.registerHandler('notification_prefs', (event) {
       final prefs = event.payload['preferences'];
       return housekeeping(() => _saveNotificationPreferencesNow(
             NotificationPreferences.fromMap(
                 prefs is Map ? Map<String, dynamic>.from(prefs) : const {}),
+            expectedUid: event.ownerUid,
           ));
     });
   }
@@ -448,39 +527,70 @@ class QuizSpaceRepository {
     }
   }
 
-  /// Queue-or-send for idempotent housekeeping: resolves once the
-  /// intent is durable — sent, or queued for the background flush —
-  /// so screens update optimistically without losing the write.
+  /// Queue-or-send for idempotent housekeeping, write-ahead like
+  /// the game legs: the intent is durable in the outbox before any
+  /// network send, so killing the app mid-send (or a transient 5xx)
+  /// cannot lose it, and a judged outcome removes it so it never
+  /// replays. Resolves once the intent is durable — sent, or queued
+  /// for the background flush — so screens update optimistically
+  /// without losing the write. The owner is captured up front: if
+  /// the account changes while queueing, the intent stays queued
+  /// for its owner and never sends under the new account's token.
   Future<void> _sendOrQueue(
       String type, Map<String, dynamic> payload, Future<void> Function() send,
       {String? dedupeKey}) async {
     final uid = _currentUid;
-    final startedAtMs = DateTime.now().millisecondsSinceEpoch;
     final intent = {
       ...payload,
       if (dedupeKey != null) 'dedupe_key': dedupeKey,
     };
-    if (ConnectivityService.instance.isOffline &&
-        await _enqueueOffline(type, intent, ownerUid: uid)) {
-      return;
+    var queued = dedupeKey != null &&
+        await _enqueueOffline(type, intent, ownerUid: uid, flushNow: false);
+    final queuedAtMs = DateTime.now().millisecondsSinceEpoch;
+    if (ConnectivityService.instance.isOffline || _accountChanged(uid)) {
+      if (!queued && dedupeKey == null) {
+        // No dedupe key means no write-ahead copy to remove after
+        // a judged send, so this shape queues only once the road
+        // is known closed (the old behaviour).
+        queued = await _enqueueOffline(type, intent, ownerUid: uid);
+      }
+      if (queued) return;
+      if (_accountChanged(uid)) {
+        throw const OfflineNetworkException(
+            'تبدّل الحساب أثناء الحفظ، فالتعديل هيتزامن لصاحبه.');
+      }
+      // Could not queue and the road is closed: fall through to the
+      // send, which surfaces the real failure instead of a promise.
     }
     try {
       await send();
-    } on OfflineNetworkException {
-      if (!await _enqueueOffline(type, intent, ownerUid: uid)) rethrow;
-      return;
+    } on MobileSessionException catch (error) {
+      if (error is OfflineNetworkException || error.transient) {
+        // Offline, ambiguous, or a transient stumble (5xx, 401/403,
+        // 408/429, truncated reply): the write-ahead intent stays
+        // and lands in the background instead of being lost.
+        if (!queued) {
+          queued = await _enqueueOffline(type, intent,
+              ownerUid: uid, flushNow: false);
+        }
+        if (queued) return;
+      } else if (queued && dedupeKey != null) {
+        // A judged refusal removes the intent: replaying a verdict
+        // only burns the drop ceiling.
+        await _removeQueuedIntent(uid, dedupeKey, queuedAtMs);
+      }
+      rethrow;
     }
-    // The server accepted the newer intent: a stale queued copy of
-    // the same thing must not flush later and overwrite it. Only
-    // copies queued before this send began are stale — a newer
-    // intent queued while it was in flight is the member's latest
-    // word and survives. If the stale copy is already sending, it
-    // cannot be recalled, so this intent queues behind it and lands
-    // last instead of being overwritten by it.
+    // The server accepted the intent: drop the write-ahead copy so
+    // it never replays over a newer choice. Only copies queued up
+    // to this send are stale — a newer intent queued while it was
+    // in flight is the member's latest word and survives. If a
+    // stale copy is already sending, it cannot be recalled, so this
+    // intent queues behind it and lands last instead.
     if (dedupeKey != null && uid != null && uid.isNotEmpty) {
       final conflict = await OfflineQueue.instance.removeByDedupeKey(
           uid, dedupeKey,
-          enqueuedBeforeMs: startedAtMs);
+          enqueuedBeforeMs: queuedAtMs);
       if (conflict) await _enqueueOffline(type, intent, ownerUid: uid);
     }
   }
@@ -1105,7 +1215,8 @@ class QuizSpaceRepository {
         dedupeKey: 'bookmark_${quizId.trim()}',
       );
 
-  Future<void> _addBookmarkNow(String quizId) async {
+  Future<void> _addBookmarkNow(String quizId, {String? expectedUid}) async {
+    _guardExpectedUid(expectedUid);
     await _invokeMobileSession(
         action: 'bookmark_add', extra: {'quiz_id': quizId.trim()});
   }
@@ -1117,7 +1228,9 @@ class QuizSpaceRepository {
         dedupeKey: 'bookmark_${quizId.trim()}',
       );
 
-  Future<void> _removeBookmarkNow(String quizId) async {
+  Future<void> _removeBookmarkNow(String quizId,
+      {String? expectedUid}) async {
+    _guardExpectedUid(expectedUid);
     await _invokeMobileSession(
         action: 'bookmark_remove', extra: {'quiz_id': quizId.trim()});
   }
@@ -1126,10 +1239,34 @@ class QuizSpaceRepository {
   /// server keeps admin-only rows away from non-admins, as the web does.
   Future<NotificationsResult> loadNotifications(
       {int limit = 50, int offset = 0}) async {
+    final uid = _currentUid;
     final payload = await _invokeMobileSession(
         action: 'notifications_list',
         extra: {'limit': limit, 'offset': offset});
-    return NotificationsResult.fromPayload(payload);
+    final result = NotificationsResult.fromPayload(payload);
+    // Remember the newest row actually shown, for the mark-all
+    // cutoff. Only the first page describes "newest seen"; a later
+    // page must not move the cutoff backwards, and a load that
+    // landed after an account switch describes the old account.
+    if (offset == 0 && uid != null && uid.isNotEmpty && _currentUid == uid) {
+      AppNotification? newest;
+      for (final item in result.items) {
+        if (newest == null ||
+            (item.createdAt != null &&
+                (newest.createdAt == null ||
+                    item.createdAt!.isAfter(newest.createdAt!)))) {
+          newest = item;
+        }
+      }
+      if (newest != null) {
+        _newestSeenNotification = (
+          uid: uid,
+          id: newest.id,
+          createdAt: newest.createdAt?.toUtc().toIso8601String() ?? '',
+        );
+      }
+    }
+    return result;
   }
 
   /// Just the unread total, for the drawer and header badge.
@@ -1147,21 +1284,50 @@ class QuizSpaceRepository {
         dedupeKey: 'notification_read_${notificationId.trim()}',
       );
 
-  Future<void> _markNotificationReadNow(String notificationId) async {
+  Future<void> _markNotificationReadNow(String notificationId,
+      {String? expectedUid}) async {
+    _guardExpectedUid(expectedUid);
     await _invokeMobileSession(
         action: 'notification_mark_read',
         extra: {'notification_id': notificationId.trim()});
   }
 
-  Future<void> markAllNotificationsRead() => _sendOrQueue(
-        'notification_read_all',
-        const {},
-        _markAllNotificationsReadNow,
-        dedupeKey: 'notification_read_all',
-      );
+  Future<void> markAllNotificationsRead() {
+    // Capture the cutoff at tap time, not flush time: everything
+    // the member had seen, nothing that arrives afterwards.
+    final seen = _newestSeenNotification;
+    final cutoff = (seen != null && seen.uid == _currentUid)
+        ? <String, dynamic>{
+            'read_up_to_id': seen.id,
+            if (seen.createdAt.isNotEmpty)
+              'read_up_to_created_at': seen.createdAt,
+          }
+        : <String, dynamic>{
+            // Nothing loaded yet: the tap itself is the cutoff.
+            'read_up_to_created_at': DateTime.now().toUtc().toIso8601String(),
+          };
+    return _sendOrQueue(
+      'notification_read_all',
+      cutoff,
+      () => _markAllNotificationsReadNow(
+        readUpToId: cutoff['read_up_to_id']?.toString(),
+        readUpToCreatedAt: cutoff['read_up_to_created_at']?.toString(),
+      ),
+      dedupeKey: 'notification_read_all',
+    );
+  }
 
-  Future<void> _markAllNotificationsReadNow() async {
-    await _invokeMobileSession(action: 'notifications_mark_all');
+  Future<void> _markAllNotificationsReadNow(
+      {String? readUpToId,
+      String? readUpToCreatedAt,
+      String? expectedUid}) async {
+    _guardExpectedUid(expectedUid);
+    await _invokeMobileSession(action: 'notifications_mark_all', extra: {
+      if (readUpToId != null && readUpToId.isNotEmpty)
+        'read_up_to_id': readUpToId,
+      if (readUpToCreatedAt != null && readUpToCreatedAt.isNotEmpty)
+        'read_up_to_created_at': readUpToCreatedAt,
+    });
   }
 
   /// A real delete on the server (the web's dismiss_own_notification
@@ -1173,7 +1339,9 @@ class QuizSpaceRepository {
         dedupeKey: 'notification_dismiss_${notificationId.trim()}',
       );
 
-  Future<void> _dismissNotificationNow(String notificationId) async {
+  Future<void> _dismissNotificationNow(String notificationId,
+      {String? expectedUid}) async {
+    _guardExpectedUid(expectedUid);
     await _invokeMobileSession(
         action: 'notification_dismiss',
         extra: {'notification_id': notificationId.trim()});
@@ -2296,6 +2464,7 @@ class QuizSpaceRepository {
     String? cursorId,
     int limit = 50,
   }) async {
+    final uid = _currentUid;
     final payload = await _invokeParity('dm_messages',
         extra: {
           'contact_id': contactId,
@@ -2306,7 +2475,31 @@ class QuizSpaceRepository {
           },
         },
         failure: 'تعذر تحميل المحادثة دلوقتي. جرّب تاني.');
-    return DmConversationPage.fromPayload(payload);
+    final page = DmConversationPage.fromPayload(payload);
+    // Newest message actually shown, for the mark-read cutoff.
+    // Only the first page (no cursor) describes the newest seen.
+    if (cursorCreatedAt == null &&
+        uid != null &&
+        uid.isNotEmpty &&
+        _currentUid == uid) {
+      DmMessage? newest;
+      for (final message in page.messages) {
+        if (newest == null ||
+            (message.createdAt != null &&
+                (newest.createdAt == null ||
+                    message.createdAt!.isAfter(newest.createdAt!)))) {
+          newest = message;
+        }
+      }
+      if (newest != null) {
+        _newestSeenDmByContact[contactId] = (
+          uid: uid,
+          id: newest.id,
+          createdAt: newest.createdAt?.toUtc().toIso8601String() ?? '',
+        );
+      }
+    }
+    return page;
   }
 
   Future<DmMessage> sendDm(String receiverId, String text,
@@ -2326,17 +2519,41 @@ class QuizSpaceRepository {
     return DmMessage.fromMap(message);
   }
 
-  Future<void> markDmRead(String contactId) => _sendOrQueue(
-        'dm_mark_read',
-        {'contact_id': contactId},
-        () => _markDmReadNow(contactId),
-        dedupeKey: 'dm_mark_read_$contactId',
-      );
+  Future<void> markDmRead(String contactId) {
+    final seen = _newestSeenDmByContact[contactId];
+    final cutoff = (seen != null && seen.uid == _currentUid)
+        ? <String, dynamic>{
+            'read_up_to_id': seen.id,
+            if (seen.createdAt.isNotEmpty)
+              'read_up_to_created_at': seen.createdAt,
+          }
+        : <String, dynamic>{
+            'read_up_to_created_at': DateTime.now().toUtc().toIso8601String(),
+          };
+    return _sendOrQueue(
+      'dm_mark_read',
+      {'contact_id': contactId, ...cutoff},
+      () => _markDmReadNow(
+        contactId,
+        readUpToId: cutoff['read_up_to_id']?.toString(),
+        readUpToCreatedAt: cutoff['read_up_to_created_at']?.toString(),
+      ),
+      dedupeKey: 'dm_mark_read_$contactId',
+    );
+  }
 
-  Future<void> _markDmReadNow(String contactId) async {
-    await _invokeParity('dm_mark_read',
-        extra: {'contact_id': contactId},
-        failure: 'تعذر تحديث حالة القراءة دلوقتي.');
+  Future<void> _markDmReadNow(String contactId,
+      {String? readUpToId,
+      String? readUpToCreatedAt,
+      String? expectedUid}) async {
+    _guardExpectedUid(expectedUid);
+    await _invokeParity('dm_mark_read', extra: {
+      'contact_id': contactId,
+      if (readUpToId != null && readUpToId.isNotEmpty)
+        'read_up_to_id': readUpToId,
+      if (readUpToCreatedAt != null && readUpToCreatedAt.isNotEmpty)
+        'read_up_to_created_at': readUpToCreatedAt,
+    }, failure: 'تعذر تحديث حالة القراءة دلوقتي.');
   }
 
   Future<void> deleteDm(String messageId) async {
@@ -2446,7 +2663,10 @@ class QuizSpaceRepository {
     });
     final award = _asMap(payload['award']);
     if (award == null) {
-      throw const MobileSessionException('تعذر تسجيل نجوم اللعبة دلوقتي.');
+      // A reply missing its award field is a truncated/stumbling
+      // answer, not a verdict on the run: retry uncounted.
+      throw const MobileSessionException('تعذر تسجيل نجوم اللعبة دلوقتي.',
+          transient: true);
     }
     return award;
   }
@@ -2579,38 +2799,40 @@ class QuizSpaceRepository {
     }
   }
 
+  /// Serializes game-progress cache writes in this isolate: two
+  /// overlapping reads used to read-modify-write the same slot and
+  /// the slower one overwrote the fresher answer.
+  Future<void> _gameProgressCacheChain = Future<void>.value();
+
   Future<void> _cacheGameProgress(
-      String game, GameProgress progress, String? uid) async {
-    if (uid == null || uid.isEmpty) return;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      // Keep the furthest known place: a server read taken before a
-      // queued clear flushed must not write the ladder backwards
-      // over the copy that already knows more.
-      var clearedLevels = progress.clearedLevels;
-      var stars = progress.stars;
-      var totalStars = progress.totalStars;
-      final raw = prefs.getString('qs_game_progress_${uid}_$game');
-      if (raw != null && raw.isNotEmpty) {
-        final decoded = jsonDecode(raw);
-        if (decoded is Map) {
-          final cached =
-              GameProgress.fromMap(Map<String, dynamic>.from(decoded));
-          clearedLevels = math.max(clearedLevels, cached.clearedLevels);
-          stars = math.max(stars, cached.stars);
-          totalStars = math.max(totalStars, cached.totalStars);
-        }
-      }
-      await prefs.setString(
-        'qs_game_progress_${uid}_$game',
-        jsonEncode({
-          'game': game,
-          'cleared_levels': clearedLevels,
-          'stars': stars,
-          'total_stars': totalStars,
-        }),
-      );
-    } catch (_) {}
+      String game, GameProgress progress, String? uid) {
+    if (uid == null || uid.isEmpty) return Future<void>.value();
+    final write = _gameProgressCacheChain.then((_) async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        // The background isolate may have written since this one
+        // cached its copy; reload so this write merges with the
+        // disk state instead of clobbering it from a stale cache.
+        try {
+          await prefs.reload();
+        } catch (_) {}
+        // A fresh successful server read is the truth, even when
+        // it is lower than the cached copy (a reset, a correction,
+        // another device): keeping the max forever pinned the game
+        // at a place the server no longer reports.
+        await prefs.setString(
+          'qs_game_progress_${uid}_$game',
+          jsonEncode({
+            'game': game,
+            'cleared_levels': progress.clearedLevels,
+            'stars': progress.stars,
+            'total_stars': progress.totalStars,
+          }),
+        );
+      } catch (_) {}
+    });
+    _gameProgressCacheChain = write.then<void>((_) {}, onError: (_) {});
+    return write;
   }
 
   Future<GameProgress?> _cachedGameProgress(String game) async {
@@ -2618,6 +2840,9 @@ class QuizSpaceRepository {
     if (uid == null || uid.isEmpty) return null;
     try {
       final prefs = await SharedPreferences.getInstance();
+      try {
+        await prefs.reload();
+      } catch (_) {}
       final raw = prefs.getString('qs_game_progress_${uid}_$game');
       if (raw == null || raw.isEmpty) return null;
       final decoded = jsonDecode(raw);
@@ -2825,7 +3050,8 @@ class QuizSpaceRepository {
     });
     final play = _asMap(payload['play']);
     if (play == null) {
-      throw const MobileSessionException('تعذر تسجيل الجولة دلوقتي.');
+      throw const MobileSessionException('تعذر تسجيل الجولة دلوقتي.',
+          transient: true);
     }
     return MiniGamePlay.fromMap(play);
   }
@@ -2916,52 +3142,72 @@ class QuizSpaceRepository {
     return StorePurchase.fromMap(purchase);
   }
 
+  /// Saves the settings draft bound to the account that owned it
+  /// when the save began: the intent queues write-ahead under the
+  /// captured uid before any send, the send itself refuses to run
+  /// under a different account, and a transient failure keeps the
+  /// queued intent for its owner instead of writing the draft onto
+  /// whoever signed in next (or losing it to a 5xx).
   Future<NotificationPreferences> saveNotificationPreferences(
       NotificationPreferences preferences) async {
     final uid = _currentUid;
-    final startedAtMs = DateTime.now().millisecondsSinceEpoch;
+    final intent = <String, dynamic>{
+      'preferences': {
+        'email_alerts': preferences.emailAlerts,
+        'rank_updates': preferences.rankUpdates,
+        'weekly_reports': preferences.weeklyReports,
+        'push_enabled': preferences.pushEnabled,
+      },
+      'dedupe_key': 'notification_prefs',
+    };
+    var queued = await _enqueueOffline('notification_prefs', intent,
+        ownerUid: uid, flushNow: false);
+    final queuedAtMs = DateTime.now().millisecondsSinceEpoch;
+    if (ConnectivityService.instance.isOffline || _accountChanged(uid)) {
+      if (queued) return preferences;
+      if (_accountChanged(uid)) {
+        throw const OfflineNetworkException(
+            'الحساب اتغيّر أثناء الحفظ، فالتعديلات ما اتحفظتش.');
+      }
+    }
     try {
-      final saved = await _saveNotificationPreferencesNow(preferences);
-      // A queued older choice must not overwrite this accepted one;
-      // a newer choice queued during this send survives, and a stale
-      // choice already sending is answered by re-queueing this one
-      // behind it.
+      final saved =
+          await _saveNotificationPreferencesNow(preferences, expectedUid: uid);
+      // The server accepted this choice: drop the write-ahead copy
+      // (and any older queued choice) so neither overwrites it
+      // later. A newer choice queued during this send survives; a
+      // stale choice already sending is answered by re-queueing
+      // this one behind it.
       if (uid != null && uid.isNotEmpty) {
         final conflict = await OfflineQueue.instance.removeByDedupeKey(
             uid, 'notification_prefs',
-            enqueuedBeforeMs: startedAtMs);
+            enqueuedBeforeMs: queuedAtMs);
         if (conflict) {
-          await _enqueueOffline('notification_prefs', {
-            'preferences': {
-              'email_alerts': preferences.emailAlerts,
-              'rank_updates': preferences.rankUpdates,
-              'weekly_reports': preferences.weeklyReports,
-              'push_enabled': preferences.pushEnabled,
-            },
-            'dedupe_key': 'notification_prefs',
-          }, ownerUid: uid);
+          await _enqueueOffline('notification_prefs', intent, ownerUid: uid);
         }
       }
       return saved;
-    } on OfflineNetworkException {
-      // The choice is durable locally and lands in the background; a
-      // later change replaces it in the queue (same dedupe key).
-      final queued = await _enqueueOffline('notification_prefs', {
-        'preferences': {
-          'email_alerts': preferences.emailAlerts,
-          'rank_updates': preferences.rankUpdates,
-          'weekly_reports': preferences.weeklyReports,
-          'push_enabled': preferences.pushEnabled,
-        },
-        'dedupe_key': 'notification_prefs',
-      }, ownerUid: uid);
-      if (!queued) rethrow;
-      return preferences;
+    } on MobileSessionException catch (error) {
+      if (error is OfflineNetworkException || error.transient) {
+        // The choice is durable locally and lands in the
+        // background; a later change replaces it in the queue
+        // (same dedupe key).
+        if (!queued) {
+          queued = await _enqueueOffline('notification_prefs', intent,
+              ownerUid: uid, flushNow: false);
+        }
+        if (queued) return preferences;
+      } else if (queued) {
+        await _removeQueuedIntent(uid, 'notification_prefs', queuedAtMs);
+      }
+      rethrow;
     }
   }
 
   Future<NotificationPreferences> _saveNotificationPreferencesNow(
-      NotificationPreferences preferences) async {
+      NotificationPreferences preferences,
+      {String? expectedUid}) async {
+    _guardExpectedUid(expectedUid);
     final payload =
         await _invokeMobileSession(action: 'notification_preferences', extra: {
       'write': true,
@@ -2972,7 +3218,8 @@ class QuizSpaceRepository {
     });
     final result = _asMap(payload['preferences']);
     if (result == null) {
-      throw const MobileSessionException('تعذر حفظ تفضيلات الإشعارات.');
+      throw const MobileSessionException('تعذر حفظ تفضيلات الإشعارات.',
+          transient: true);
     }
     return NotificationPreferences.fromMap(result);
   }
@@ -3059,7 +3306,7 @@ class QuizSpaceRepository {
   /// signed in) and once after Firebase sign-out, because a read that
   /// was in flight during that window would otherwise re-save the old
   /// account's profile/onboarding/preferences after the first clear.
-  Future<void> _clearAccountDeviceState() async {
+  Future<void> _clearAccountDeviceState({String? uid}) async {
     _clearReadCaches();
     _inFlightReads.clear();
     // The platform gate carries this account's admin/suspension flags;
@@ -3081,11 +3328,26 @@ class QuizSpaceRepository {
       // The notification-preference device cache is shown as known
       // values in settings; the next account must not inherit them.
       final prefs = await SharedPreferences.getInstance();
+      // This account's sync caches leave with it: the background
+      // snapshot, per-game progress and secret-word progress are
+      // uid-scoped, but left standing they are the previous
+      // account's balances/progress sitting on a shared phone —
+      // and the second clear (after Firebase sign-out) can only
+      // find them by the uid captured before sign-out began.
+      final ownerUid = (uid != null && uid.isNotEmpty) ? uid : _currentUid;
       for (final key in prefs.getKeys().toList()) {
         if (key.startsWith('native_') && key.endsWith('_enabled')) {
           await prefs.remove(key);
+        } else if (ownerUid != null &&
+            ownerUid.isNotEmpty &&
+            (key == 'qs_sync_snapshot_$ownerUid' ||
+                key.startsWith('qs_game_progress_${ownerUid}_') ||
+                key == 'secret_word_progress_v1_$ownerUid')) {
+          await prefs.remove(key);
         }
       }
+      _newestSeenNotification = null;
+      _newestSeenDmByContact.clear();
     } catch (_) {
       // Clearing must never trap someone in an account they asked to leave;
       // the uid-scoped profile read still refuses another account's copy.
@@ -3093,12 +3355,21 @@ class QuizSpaceRepository {
   }
 
   Future<void> signOut() async {
+    // Captured before anything signs out: the second device-state
+    // clear runs after Firebase sign-out, when the uid is gone.
+    final uid = _currentUid;
+    // No expedited background pass for an account that is leaving:
+    // it would wake, find nobody (or the next account) signed in,
+    // and at best waste the wake-up. The periodic pass stays; it
+    // no-ops signed out and serves whoever signs in next. Queued
+    // events stay in the outbox for their owner either way.
+    await BackgroundSyncScheduler.cancelExpedited();
     // Nothing read for this account may answer for the next one: not the
     // in-memory reads, and not what the device kept — the cached profile
     // or the onboarding answers. The creator draft stays: it is stored
     // per member now, so it can only ever be offered back to its owner,
     // and signing out no longer destroys unfinished work.
-    await _clearAccountDeviceState();
+    await _clearAccountDeviceState(uid: uid);
     // Unbind this phone's push token while the Firebase user still exists:
     // both unregister calls authenticate as that user, so doing this after
     // sign-out (the old PushService.stop path) always threw and the phone
@@ -3146,7 +3417,7 @@ class QuizSpaceRepository {
     await firebase.FirebaseAuth.instance.signOut();
     // Second clear: anything an in-flight read re-saved while the
     // unbind above was still signed in leaves now.
-    await _clearAccountDeviceState();
+    await _clearAccountDeviceState(uid: uid);
     // Pushed admin routes outlive the shell swap on the root navigator;
     // this closes them (and their sheets) with the account.
     revokeAdminAccess('');
@@ -4239,8 +4510,13 @@ class QuizSpaceRepository {
     // Daily quizzes never queue offline and never show a provisional
     // local score: the server alone grades them, while connected.
     final isDaily = normalizedQuizId.toLowerCase().startsWith('daily-');
-    if (!isDaily && ConnectivityService.instance.isOffline) {
-      final queued = await _queueQuizAttempt(
+    // Write-ahead, like the game legs: the attempt is durable in
+    // the outbox under its client_attempt_key before any send, so
+    // killing the app mid-send cannot lose a finished solve. A
+    // judged outcome removes it; a transient failure keeps it.
+    var queued = false;
+    if (!isDaily) {
+      queued = await _enqueueQuizAttempt(
         quizId: normalizedQuizId,
         answers: answers,
         attemptKey: attemptKey,
@@ -4249,43 +4525,83 @@ class QuizSpaceRepository {
         feedback: feedback,
         ownerUid: ownerUid,
       );
-      if (queued != null) return queued;
+    }
+    final queuedAtMs = DateTime.now().millisecondsSinceEpoch;
+    if (!isDaily &&
+        (ConnectivityService.instance.isOffline ||
+            _accountChanged(ownerUid))) {
+      if (queued) {
+        return _provisionalQuizResult(
+            quizId: normalizedQuizId,
+            answers: answers,
+            attemptKey: attemptKey,
+            ownerUid: ownerUid);
+      }
+      if (_accountChanged(ownerUid)) {
+        throw const OfflineNetworkException(
+            'تبدّل الحساب أثناء الحفظ، فالمحاولة هتتزامن لصاحبها.');
+      }
     }
     try {
-      return await _submitQuizAttemptNow(
+      final completion = await _submitQuizAttemptNow(
         quizId: normalizedQuizId,
         answers: answers,
         rating: rating,
         feedback: feedback,
         clientAttemptKey: attemptKey,
         essayAnswers: essayAnswers,
+        expectedUid: ownerUid,
       );
-    } on OfflineNetworkException {
-      if (isDaily) {
-        throw const MobileSessionException(
-            'الاختبار اليومي لازم يتبعت وانت متصل بالإنترنت. إجاباتك لسه هنا، وصّل النت ودوس إنهاء وحفظ تاني.');
+      if (queued) {
+        await _removeQueuedIntent(
+            ownerUid, 'quiz_attempt_$attemptKey', queuedAtMs);
       }
-      // The attempt key is idempotent on the server, so queueing after
-      // any network failure — even an ambiguous timeout — cannot store
-      // the attempt twice.
-      final queued = await _queueQuizAttempt(
-        quizId: normalizedQuizId,
-        answers: answers,
-        attemptKey: attemptKey,
-        essayAnswers: essayAnswers,
-        rating: rating,
-        feedback: feedback,
-        ownerUid: ownerUid,
-      );
-      if (queued != null) return queued;
+      return completion;
+    } on MobileSessionException catch (error) {
+      if (isDaily) {
+        if (error is OfflineNetworkException) {
+          throw const MobileSessionException(
+              'الاختبار اليومي لازم يتبعت وانت متصل بالإنترنت. إجاباتك لسه هنا، وصّل النت ودوس إنهاء وحفظ تاني.');
+        }
+        rethrow;
+      }
+      if (error is OfflineNetworkException || error.transient) {
+        // Offline, ambiguous, or a transient stumble (5xx, 401/403,
+        // 408/429, a reply missing its completion): the attempt key
+        // is idempotent on the server, so the write-ahead intent
+        // stays and replays safely instead of the solve being lost
+        // to a server hiccup while the member was online.
+        if (!queued) {
+          queued = await _enqueueQuizAttempt(
+            quizId: normalizedQuizId,
+            answers: answers,
+            attemptKey: attemptKey,
+            essayAnswers: essayAnswers,
+            rating: rating,
+            feedback: feedback,
+            ownerUid: ownerUid,
+          );
+        }
+        if (queued) {
+          return _provisionalQuizResult(
+              quizId: normalizedQuizId,
+              answers: answers,
+              attemptKey: attemptKey,
+              ownerUid: ownerUid);
+        }
+      } else if (queued) {
+        // Judged refusal: remove the intent, replaying a verdict
+        // only burns the drop ceiling.
+        await _removeQueuedIntent(
+            ownerUid, 'quiz_attempt_$attemptKey', queuedAtMs);
+      }
       rethrow;
     }
   }
 
-  /// Stores the attempt in the outbox and answers with the provisional
-  /// local result, so the member sees their score now and the server
-  /// grades the same answers when the connection returns.
-  Future<Map<String, dynamic>?> _queueQuizAttempt({
+  /// Stores the attempt intent in the outbox under its
+  /// client_attempt_key. False when it could not be kept.
+  Future<bool> _enqueueQuizAttempt({
     required String quizId,
     required List<String?> answers,
     required String attemptKey,
@@ -4293,8 +4609,8 @@ class QuizSpaceRepository {
     int? rating,
     String feedback = '',
     String? ownerUid,
-  }) async {
-    final stored = await _enqueueOffline('quiz_attempt', {
+  }) {
+    return _enqueueOffline('quiz_attempt', {
       'quiz_id': quizId,
       'answers': answers,
       'client_attempt_key': attemptKey,
@@ -4304,8 +4620,18 @@ class QuizSpaceRepository {
         for (final entry in essayAnswers.entries) '${entry.key}': entry.value,
       },
       'dedupe_key': 'quiz_attempt_$attemptKey',
-    }, ownerUid: ownerUid);
-    if (!stored) return null;
+    }, ownerUid: ownerUid, flushNow: false);
+  }
+
+  /// The provisional local result for a queued attempt, so the
+  /// member sees their score now and the server grades the same
+  /// answers when the intent lands.
+  Future<Map<String, dynamic>> _provisionalQuizResult({
+    required String quizId,
+    required List<String?> answers,
+    required String attemptKey,
+    String? ownerUid,
+  }) async {
     var score = 0;
     var total = 0;
     final uid = ownerUid;
@@ -4332,7 +4658,9 @@ class QuizSpaceRepository {
     String feedback = '',
     String? clientAttemptKey,
     Map<int, String> essayAnswers = const {},
+    String? expectedUid,
   }) async {
+    _guardExpectedUid(expectedUid);
     final normalizedQuizId = quizId.trim();
     if (normalizedQuizId.isEmpty) {
       throw const MobileSessionException('رقم الاختبار غير صحيح.');
@@ -4360,7 +4688,10 @@ class QuizSpaceRepository {
     );
     final completion = _asMap(payload['completion']);
     if (completion == null) {
-      throw const MobileSessionException('تعذر حفظ المحاولة.');
+      // Missing completion field: a truncated/stumbling reply, not
+      // a verdict — the queued attempt retries uncounted.
+      throw const MobileSessionException('تعذر حفظ المحاولة.',
+          transient: true);
     }
     return completion;
   }
@@ -4429,7 +4760,14 @@ class QuizSpaceRepository {
     } on TamperedBuildException {
       throw const MobileSessionException(tamperedBuildMessage);
     } on HandshakeException {
-      throw const MobileSessionException(pinnedTransportMessage);
+      // A TLS handshake failure is the road, not a verdict:
+      // uncounted retry for queued events.
+      throw const MobileSessionException(pinnedTransportMessage,
+          transient: true);
+    } on HttpException {
+      throw const MobileSessionException(
+          'تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مرة أخرى.',
+          transient: true);
     } on SocketException {
       throw const MobileSessionException(
           'تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مرة أخرى.');
@@ -5058,10 +5396,15 @@ class QuizSpaceRepository {
     }
     final String? token;
     try {
-      token = await user.getIdToken(true);
+      // Bounded: a hung token refresh used to wedge the outbox
+      // flush forever (_flushing never released, no retry timer).
+      token = await user
+          .getIdToken(true)
+          .timeout(const Duration(seconds: 10));
     } catch (_) {
       throw const MobileSessionException(
         'تعذر تأمين الجلسة. تحقق من الإنترنت وسجّل الدخول مرة أخرى لو استمرت المشكلة.',
+        transient: true,
       );
     }
     if (token == null || token.isEmpty) {
@@ -5215,7 +5558,17 @@ class QuizSpaceRepository {
 
     final String? token;
     try {
-      token = await user.getIdToken(true);
+      // Bounded: a hung token refresh used to wedge the outbox
+      // flush forever (_flushing never released, no retry timer).
+      token = await user
+          .getIdToken(true)
+          .timeout(const Duration(seconds: 10));
+    } on TimeoutException {
+      // The token fetch hung and the bound above cut it: nothing
+      // was sent, so this is a plain uncounted retry for the
+      // outbox, and the flush releases instead of wedging.
+      throw const OfflineNetworkException(
+          'تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مرة أخرى.');
     } on firebase.FirebaseAuthException catch (error) {
       // Forcing a token refresh with no connection fails here, before
       // any request exists. That is an offline failure, not a session
@@ -5225,11 +5578,20 @@ class QuizSpaceRepository {
         throw const OfflineNetworkException(
             'تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مرة أخرى.');
       }
-      rethrow;
+      // Any other token-fetch refusal (a session that needs its
+      // next refresh, a revoked token) is not a judgement on the
+      // queued event: transient, so it retries uncounted instead
+      // of burning the drop ceiling.
+      throw MobileSessionException(
+        'تعذر تأمين جلسة الحساب. سجّل الدخول مرة أخرى.',
+        transient: true,
+        code: error.code,
+      );
     }
     if (token == null || token.isEmpty) {
       throw const MobileSessionException(
-          'تعذر تأمين جلسة الحساب. سجّل الدخول مرة أخرى.');
+          'تعذر تأمين جلسة الحساب. سجّل الدخول مرة أخرى.',
+          transient: true);
     }
 
     final endpoint = Uri.parse(
@@ -5248,11 +5610,21 @@ class QuizSpaceRepository {
       // Unified 2FA gate: the server refuses app actions from an
       // unverified or revoked installation when two-factor is on.
       final securityApi = AccountSecurityApi.instance;
+      // Bounded like the token fetch: a hung secure-storage read
+      // here wedged the flush exactly the same way. A timeout
+      // lands in the TimeoutException mapping below (uncounted
+      // retry), releasing the flush and arming its retry timer.
+      final deviceId = await securityApi
+          .deviceId()
+          .timeout(const Duration(seconds: 5));
+      final deviceSessionToken = await securityApi
+          .sessionToken()
+          .timeout(const Duration(seconds: 5));
       request.add(utf8.encode(jsonEncode({
         'action': action,
         if (quizId != null) 'quiz_id': quizId,
-        'device_id': await securityApi.deviceId(),
-        'device_session_token': await securityApi.sessionToken(),
+        'device_id': deviceId,
+        'device_session_token': deviceSessionToken,
         ...?extra,
       })));
 
@@ -5268,8 +5640,13 @@ class QuizSpaceRepository {
         if (decoded is Map) body = Map<String, dynamic>.from(decoded);
       }
 
-      // The server answered, whatever it said: the road is open.
-      ConnectivityService.instance.reportOnline();
+      // Only a success-class answer proves the API road open. A
+      // 401/403/408/429/5xx answer used to report online too, so
+      // the connectivity state flapped and force-flushed the
+      // outbox into the same failing API every probe cycle.
+      if (httpResponse.statusCode >= 200 && httpResponse.statusCode < 300) {
+        ConnectivityService.instance.reportOnline();
+      }
       if (httpResponse.statusCode < 200 || httpResponse.statusCode >= 300) {
         // The member only ever sees the friendly Arabic line below, so a
         // failed action left no trace of what the server actually said: the
@@ -5298,7 +5675,7 @@ class QuizSpaceRepository {
                   RegExp(r'[\u0600-\u06FF]').hasMatch(serverMessage)
               ? serverMessage
               : 'تعذر تحميل حسابك الآن. تحقق من الإنترنت وحاول مرة أخرى.',
-          transient: httpResponse.statusCode >= 500,
+          transient: isTransientSyncStatusCode(httpResponse.statusCode),
           code: code,
         );
       }
@@ -5308,7 +5685,14 @@ class QuizSpaceRepository {
     } on TamperedBuildException {
       throw const MobileSessionException(tamperedBuildMessage);
     } on HandshakeException {
-      throw const MobileSessionException(pinnedTransportMessage);
+      // A TLS handshake failure is the road, not a verdict:
+      // uncounted retry for queued events.
+      throw const MobileSessionException(pinnedTransportMessage,
+          transient: true);
+    } on HttpException {
+      throw const MobileSessionException(
+          'تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مرة أخرى.',
+          transient: true);
     } on SocketException {
       ConnectivityService.instance.reportOffline();
       throw const OfflineNetworkException(
@@ -5323,8 +5707,10 @@ class QuizSpaceRepository {
           'الخادم اتأخر في الرد. حاول مرة أخرى.',
           ambiguous: true);
     } on FormatException {
+      // Truncated/unparseable reply: transient, uncounted retry.
       throw const MobileSessionException(
-          'وصل رد غير مكتمل من الخادم. حاول مرة أخرى.');
+          'وصل رد غير مكتمل من الخادم. حاول مرة أخرى.',
+          transient: true);
     } catch (_) {
       throw const MobileSessionException(
           'تعذر تحميل حسابك الآن. تحقق من الإنترنت وحاول مرة أخرى.');

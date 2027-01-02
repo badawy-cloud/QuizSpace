@@ -1,9 +1,110 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// Mutual exclusion across isolates (foreground, WorkManager, push
+/// handler) for load-modify-save cycles over SharedPreferences.
+///
+/// Per-isolate serialization cannot stop two isolates from each
+/// loading the same blob, mutating their own copy, and the second
+/// save erasing the first one's change. A POSIX file lock cannot
+/// either: Dart's `File.lock` is per-process, and every isolate here
+/// lives in the one app process, so a second isolate's lock succeeds
+/// instantly. Atomic exclusive creation of a lock file in
+/// [Directory.systemTemp] does exclude: the path is the same in every
+/// isolate (no plugin registration needed, unlike path_provider) and
+/// `O_EXCL` creation has exactly one winner.
+///
+/// Best effort by design: a holder killed mid-write leaves the file
+/// behind, so a lock older than [_staleAfter] may be stolen, and a
+/// waiter that cannot get in within [timeout] runs its operation
+/// unlocked rather than deadlocking sync forever.
+class QsStorageLock {
+  static const Duration defaultTimeout = Duration(seconds: 2);
+  static const Duration _staleAfter = Duration(seconds: 10);
+
+  /// Tests run the lock only when they ask for it: real file I/O
+  /// never completes inside a `testWidgets` fake-async zone, so an
+  /// enqueue from a widget test would hang on the lock file. The
+  /// app (every isolate) has no FLUTTER_TEST in its environment.
+  static bool debugForceEnabled = false;
+
+  static bool get _enabled =>
+      debugForceEnabled || !Platform.environment.containsKey('FLUTTER_TEST');
+
+  static File get _lockFile =>
+      File('${Directory.systemTemp.path}/qs_storage_v1.lock');
+
+  static Future<T> run<T>(
+    Future<T> Function() op, {
+    Duration timeout = defaultTimeout,
+  }) async {
+    if (!_enabled) return op();
+    final token =
+        '${DateTime.now().microsecondsSinceEpoch}-${math.Random.secure().nextInt(1 << 32)}';
+    var acquired = false;
+    try {
+      acquired = await _acquire(token, timeout);
+    } catch (_) {
+      // No usable temp dir: proceed unlocked instead of failing sync.
+      acquired = false;
+    }
+    try {
+      return await op();
+    } finally {
+      if (acquired) await _release(token);
+    }
+  }
+
+  static Future<bool> _acquire(String token, Duration timeout) async {
+    final file = _lockFile;
+    final deadline = DateTime.now().add(timeout);
+    var delayMs = 15;
+    while (true) {
+      try {
+        await file.create(exclusive: true);
+        try {
+          await file.writeAsString(token);
+        } catch (_) {}
+        return true;
+      } on FileSystemException {
+        // Held by another isolate (or a leftover). Steal only a lock
+        // old enough that its holder must be gone: holders keep it
+        // for one preferences reload+write, well under a second.
+        try {
+          final stat = await file.stat();
+          if (stat.type != FileSystemEntityType.notFound &&
+              DateTime.now().difference(stat.modified) > _staleAfter) {
+            // Rename, not delete: only one stealer wins the rename,
+            // and the winner then races for exclusive creation.
+            final trash = File('${file.path}.stale.$token');
+            await file.rename(trash.path);
+            try {
+              await trash.delete();
+            } catch (_) {}
+            continue;
+          }
+        } catch (_) {}
+        if (!DateTime.now().isBefore(deadline)) return false;
+        await Future<void>.delayed(Duration(milliseconds: delayMs));
+        if (delayMs < 60) delayMs *= 2;
+      }
+    }
+  }
+
+  static Future<void> _release(String token) async {
+    try {
+      final file = _lockFile;
+      // Only remove our own lock: if it was stolen as stale while we
+      // ran long, the file now belongs to the stealer.
+      if (await file.readAsString() == token) await file.delete();
+    } catch (_) {}
+  }
+}
 
 /// One thing the member did offline that the server still has to judge:
 /// a finished game run, its stars, a cleared secret-word stage, a quiz
@@ -123,6 +224,14 @@ class OfflineQueue {
   static final OfflineQueue instance = OfflineQueue();
 
   static const String _storageKey = 'qs_offline_queue_v1';
+  static const String _backupKey = '${_storageKey}_backup';
+  static const String _backupAtKey = '${_storageKey}_backup_at_ms';
+
+  /// The corrupt-queue backup is for inspection, not forever: it
+  /// leaves after a week, and what is stored is capped so a bloated
+  /// corrupt blob cannot double the preferences file permanently.
+  static const Duration _backupMaxAge = Duration(days: 7);
+  static const int _backupMaxChars = 128 * 1024;
 
   /// A hard ceiling so a phone left offline for weeks cannot grow the
   /// outbox without bound; the oldest intent drops first.
@@ -165,6 +274,12 @@ class OfflineQueue {
   /// and dropped the force of a reconnect that landed mid-pass.
   final Map<String, bool> _pendingFlushes = {};
   Timer? _retryTimer;
+
+  /// While the circuit breaker is open (see [_flushPass]), the retry
+  /// timer must not re-arm near-immediately for the due events the
+  /// pass deliberately skipped, or it just continues the pass in
+  /// slices. Epoch ms before which the timer may not fire.
+  int _circuitOpenUntilMs = 0;
 
   /// Whether [ownerUid] is still the signed-in account. Handlers send
   /// with whoever is signed in *now*, so a flush that keeps going
@@ -283,15 +398,50 @@ class OfflineQueue {
       if (droppedRows) {
         // Keep the unreadable original beside the queue before the
         // next save overwrites it, so what was lost stays inspectable
-        // instead of vanishing silently.
+        // instead of vanishing silently. A young backup already there
+        // is the first corrupt original and wins; an expired one is
+        // replaced. Stored capped, with its birth time beside it.
         try {
-          await prefs.setString('${_storageKey}_backup', raw);
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          final existingAt = prefs.getInt(_backupAtKey);
+          final existingYoung = prefs.getString(_backupKey) != null &&
+              existingAt != null &&
+              nowMs - existingAt <= _backupMaxAge.inMilliseconds;
+          if (!existingYoung) {
+            final capped = raw.length > _backupMaxChars
+                ? raw.substring(0, _backupMaxChars)
+                : raw;
+            if (await prefs.setString(_backupKey, capped)) {
+              await prefs.setInt(_backupAtKey, nowMs);
+            }
+          }
         } catch (_) {}
+      } else {
+        await _expireBackup(prefs);
       }
+    } else {
+      await _expireBackup(prefs);
     }
     _events = events;
     pendingCount.value = _countPending(events);
     return events;
+  }
+
+  /// A load that read the queue cleanly retires an old corrupt
+  /// backup. A legacy backup with no birth time is stamped now
+  /// instead of deleted on sight, so it still gets its week.
+  Future<void> _expireBackup(SharedPreferences prefs) async {
+    try {
+      if (prefs.getString(_backupKey) == null) return;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final backupAt = prefs.getInt(_backupAtKey);
+      if (backupAt == null) {
+        await prefs.setInt(_backupAtKey, nowMs);
+      } else if (nowMs - backupAt > _backupMaxAge.inMilliseconds) {
+        await prefs.remove(_backupKey);
+        await prefs.remove(_backupAtKey);
+      }
+    } catch (_) {}
   }
 
   /// False when the platform refused the write: callers that promised
@@ -318,7 +468,8 @@ class OfflineQueue {
     required Map<String, dynamic> payload,
     String? id,
   }) =>
-      _serialized(() => _enqueue(type, ownerUid, payload, id));
+      _serialized(
+          () => QsStorageLock.run(() => _enqueue(type, ownerUid, payload, id)));
 
   Future<OfflineEvent?> _enqueue(
     String type,
@@ -333,6 +484,16 @@ class OfflineQueue {
     // A flush in this isolate no longer blocks this — its outcome
     // bookkeeping reloads and merges the same way.
     final events = await _load(reload: true);
+    // Snapshot so a refused enqueue (full, or write refused) leaves
+    // memory matching disk, dedupe removal included.
+    final snapshot = List<OfflineEvent>.of(events);
+    void restore() {
+      events
+        ..clear()
+        ..addAll(snapshot);
+      pendingCount.value = _countPending(events);
+    }
+
     final dedupeKey = (payload['dedupe_key'] ?? '').toString();
     if (dedupeKey.isNotEmpty) {
       events.removeWhere((event) =>
@@ -351,33 +512,39 @@ class OfflineQueue {
     );
     events.add(event);
     while (events.length > maxEvents) {
-      // The least important intent drops first, oldest among those,
-      // and one account's flood evicts its own intents before another
-      // account's: a housekeeping burst must not evict a quiz result
-      // the member is waiting on, whoever queued it.
+      // Victim order: this account's own same-or-less-important
+      // intents first (least important, oldest among those), then
+      // another account's strictly less important intents. Another
+      // account's same-or-more-important intent is never evicted for
+      // this one — one account's flood must not eat the other
+      // account's quiz result waiting on the same phone.
       var victim = -1;
-      for (var i = 0; i < events.length; i++) {
-        if (identical(events[i], event)) continue;
-        if (victim < 0 ||
-            events[i].priority > events[victim].priority ||
-            (events[i].priority == events[victim].priority &&
-                events[victim].ownerUid != ownerUid &&
-                events[i].ownerUid == ownerUid)) {
-          victim = i;
+      for (var pass = 0; pass < 2 && victim < 0; pass++) {
+        for (var i = 0; i < events.length; i++) {
+          final candidate = events[i];
+          if (identical(candidate, event)) continue;
+          final eligible = pass == 0
+              ? candidate.ownerUid == ownerUid &&
+                  candidate.priority >= event.priority
+              : candidate.ownerUid != ownerUid &&
+                  candidate.priority > event.priority;
+          if (!eligible) continue;
+          if (victim < 0 || candidate.priority > events[victim].priority) {
+            victim = i;
+          }
         }
       }
-      if (victim < 0 || events[victim].priority < event.priority) {
-        // Everything waiting matters more than this intent: refuse it
-        // honestly instead of evicting a result — or silently
-        // evicting the intent itself while reporting it saved.
-        events.remove(event);
+      if (victim < 0) {
+        // Nothing may be evicted for this intent: refuse it honestly
+        // instead of evicting a result — or silently evicting the
+        // intent itself while reporting it saved.
+        restore();
         return null;
       }
       events.removeAt(victim);
     }
     if (!await _save()) {
-      events.remove(event);
-      pendingCount.value = _countPending(events);
+      restore();
       return null;
     }
     return event;
@@ -387,10 +554,12 @@ class OfflineQueue {
   static String newEventId() => _newId();
 
   Future<List<OfflineEvent>> pendingFor(String ownerUid) =>
-      _serialized(() async {
-        final events = await _load(reload: true);
-        return events.where((event) => event.ownerUid == ownerUid).toList();
-      });
+      _serialized(() => QsStorageLock.run(() async {
+            final events = await _load(reload: true);
+            return events
+                .where((event) => event.ownerUid == ownerUid)
+                .toList();
+          }));
 
   /// Drops a waiting intent that a successful online send just made
   /// stale (the same dedupe key): without this, an old queued
@@ -398,27 +567,37 @@ class OfflineQueue {
   /// newer choice the server already accepted.
   /// True when a matching stale intent is already sending: removing
   /// its row cannot recall it, so the caller re-queues the newer
-  /// intent to land after the stale one. [enqueuedBeforeMs] limits
+  /// intent to land after the stale one. Also true when the removal
+  /// could not be persisted: the stale intent is still on disk and
+  /// will flush later, so the caller must re-queue the newer intent
+  /// behind it exactly as for an in-flight conflict, instead of
+  /// believing the stale copy is gone. [enqueuedBeforeMs] limits
   /// the removal to intents queued before the caller's send began —
   /// a newer intent queued while that send was in flight (the member
   /// changed their mind again) must survive it.
   Future<bool> removeByDedupeKey(String ownerUid, String dedupeKey,
       {int? enqueuedBeforeMs}) async {
     if (ownerUid.isEmpty || dedupeKey.isEmpty) return false;
-    return _serialized(() async {
-      final events = await _load(reload: true);
-      bool matches(OfflineEvent event) =>
-          event.ownerUid == ownerUid &&
-          (event.payload['dedupe_key'] ?? '').toString() == dedupeKey &&
-          (enqueuedBeforeMs == null ||
-              event.createdAtMs <= enqueuedBeforeMs);
-      final conflict = events.any(
-          (event) => matches(event) && _inFlightIds.contains(event.id));
-      final before = events.length;
-      events.removeWhere(matches);
-      if (events.length != before) await _save();
-      return conflict;
-    });
+    return _serialized(() => QsStorageLock.run(() async {
+          final events = await _load(reload: true);
+          bool matches(OfflineEvent event) =>
+              event.ownerUid == ownerUid &&
+              (event.payload['dedupe_key'] ?? '').toString() == dedupeKey &&
+              (enqueuedBeforeMs == null ||
+                  event.createdAtMs <= enqueuedBeforeMs);
+          final conflict = events.any(
+              (event) => matches(event) && _inFlightIds.contains(event.id));
+          final snapshot = List<OfflineEvent>.of(events);
+          events.removeWhere(matches);
+          if (events.length != snapshot.length && !await _save()) {
+            events
+              ..clear()
+              ..addAll(snapshot);
+            pendingCount.value = _countPending(events);
+            return true;
+          }
+          return conflict;
+        }));
   }
 
   /// Sends every due event for [ownerUid], highest priority then
@@ -437,38 +616,47 @@ class OfflineQueue {
     }
     _flushing = true;
     try {
-      final judged = await _flushPass(ownerUid, force: force);
+      final pass = await _flushPass(ownerUid, force: force);
       // Drain flushes asked for mid-pass, each for its own owner
-      // and with its own force, instead of repeating this pass.
+      // and with its own force, instead of repeating this pass. A
+      // same-owner repeat after the breaker tripped is dropped
+      // unless it forced (the road changed): the retry timer owns
+      // the skipped events now.
+      var trippedOwner = pass.breakerTripped ? ownerUid : null;
       while (_pendingFlushes.isNotEmpty) {
         final next = _pendingFlushes.entries.first;
         _pendingFlushes.remove(next.key);
-        await _flushPass(next.key, force: next.value);
+        if (next.key == trippedOwner && !next.value) continue;
+        final drained = await _flushPass(next.key, force: next.value);
+        if (drained.breakerTripped) trippedOwner = next.key;
       }
-      return judged;
+      return pass.judged;
     } finally {
       _flushing = false;
       _scheduleRetryTimer();
     }
   }
 
-  Future<int> _flushPass(String ownerUid, {required bool force}) async {
+  Future<({int judged, bool breakerTripped})> _flushPass(String ownerUid,
+      {required bool force}) async {
     var judged = 0;
-    final due = await _serialized(() async {
-      final events = await _load(reload: true);
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      return events
-          .where((event) =>
-              event.ownerUid == ownerUid &&
-              (force || event.nextAttemptAtMs <= nowMs))
-          .toList()
-        ..sort((a, b) {
-          final byPriority = a.priority.compareTo(b.priority);
-          return byPriority != 0
-              ? byPriority
-              : a.createdAtMs.compareTo(b.createdAtMs);
-        });
-    });
+    var consecutiveNetworkFailures = 0;
+    var breakerTripped = false;
+    final due = await _serialized(() => QsStorageLock.run(() async {
+          final events = await _load(reload: true);
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          return events
+              .where((event) =>
+                  event.ownerUid == ownerUid &&
+                  (force || event.nextAttemptAtMs <= nowMs))
+              .toList()
+            ..sort((a, b) {
+              final byPriority = a.priority.compareTo(b.priority);
+              return byPriority != 0
+                  ? byPriority
+                  : a.createdAtMs.compareTo(b.createdAtMs);
+            });
+        }));
     for (final event in due) {
       // Signed out or switched account mid-pass: stop here, leaving
       // the rest untouched and uncounted. Sending on would present
@@ -505,46 +693,71 @@ class OfflineQueue {
           outcome == OfflineFlushOutcome.done) {
         judged++;
       }
+      // Circuit breaker: two network-class failures in a row mean
+      // the road is closed, not that each event is bad. Stop the
+      // pass instead of burning a full send timeout on every due
+      // event; the skipped events stay due and the retry timer
+      // (held back by [_circuitOpenUntilMs]) resumes them. Any
+      // server answer — done, drop, counted retry — proves the
+      // road is open and resets the count.
+      if (outcome == OfflineFlushOutcome.retryLater) {
+        consecutiveNetworkFailures++;
+        if (consecutiveNetworkFailures >= 2) {
+          breakerTripped = true;
+          _circuitOpenUntilMs = DateTime.now().millisecondsSinceEpoch +
+              OfflineQueue.backoffDelayMs(consecutiveNetworkFailures);
+          break;
+        }
+      } else {
+        consecutiveNetworkFailures = 0;
+      }
     }
-    return judged;
+    return (judged: judged, breakerTripped: breakerTripped);
   }
 
   /// Applies one event's outcome to the stored outbox, reloading and
   /// merging first: events queued by the other isolate (or this one)
   /// while the handler was sending survive the save, and an event
   /// removed or replaced meanwhile is left alone. Returns whether the
-  /// event was still there to judge.
+  /// outcome was persisted: a refused write returns false (the event
+  /// replays next pass; handlers are idempotent) instead of counting
+  /// a judged event that is still on disk.
   Future<bool> _applyOutcome(OfflineEvent event, OfflineFlushOutcome outcome,
       {int dropAfterAttempts = maxAttempts}) {
-    return _serialized(() async {
-      final current = await _load(reload: true);
-      final index = current.indexWhere((e) => e.id == event.id);
-      if (index < 0) return false;
-      // The backoff clock starts when this event actually failed,
-      // not when the pass began: a long pass used to leave the
-      // first failures already due with no timer armed for them.
-      final failedAtMs = DateTime.now().millisecondsSinceEpoch;
-      switch (outcome) {
-        case OfflineFlushOutcome.done:
-        case OfflineFlushOutcome.drop:
-          current.removeAt(index);
-        case OfflineFlushOutcome.retryLater:
-          current[index] =
-              current[index].retried(counted: false, nowMs: failedAtMs);
-        case OfflineFlushOutcome.retryLaterCounted:
-          final retried =
-              current[index].retried(counted: true, nowMs: failedAtMs);
-          if (retried.attempts > dropAfterAttempts) {
-            current.removeAt(index);
-          } else {
-            current[index] = retried;
+    return _serialized(() => QsStorageLock.run(() async {
+          final current = await _load(reload: true);
+          final index = current.indexWhere((e) => e.id == event.id);
+          if (index < 0) return false;
+          final snapshot = List<OfflineEvent>.of(current);
+          // The backoff clock starts when this event actually failed,
+          // not when the pass began: a long pass used to leave the
+          // first failures already due with no timer armed for them.
+          final failedAtMs = DateTime.now().millisecondsSinceEpoch;
+          switch (outcome) {
+            case OfflineFlushOutcome.done:
+            case OfflineFlushOutcome.drop:
+              current.removeAt(index);
+            case OfflineFlushOutcome.retryLater:
+              current[index] =
+                  current[index].retried(counted: false, nowMs: failedAtMs);
+            case OfflineFlushOutcome.retryLaterCounted:
+              final retried =
+                  current[index].retried(counted: true, nowMs: failedAtMs);
+              if (retried.attempts > dropAfterAttempts) {
+                current.removeAt(index);
+              } else {
+                current[index] = retried;
+              }
           }
-      }
-      // A refused write here replays the event next pass; every
-      // handler is idempotent, so that costs a resend, not a result.
-      await _save();
-      return true;
-    });
+          if (!await _save()) {
+            current
+              ..clear()
+              ..addAll(snapshot);
+            pendingCount.value = _countPending(current);
+            return false;
+          }
+          return true;
+        }));
   }
 
   /// Arms one foreground timer for the earliest event that can
@@ -568,7 +781,9 @@ class OfflineQueue {
       }
     }
     if (next == null) return;
-    final waitMs = next.nextAttemptAtMs - nowMs;
+    var waitMs = next.nextAttemptAtMs - nowMs;
+    final circuitWaitMs = _circuitOpenUntilMs - nowMs;
+    if (circuitWaitMs > waitMs) waitMs = circuitWaitMs;
     final ownerUid = next.ownerUid;
     _retryTimer = Timer(
       Duration(milliseconds: waitMs < 1000 ? 1000 : waitMs),
@@ -579,7 +794,8 @@ class OfflineQueue {
   /// Sign-out keeps the outbox (the runs were really played) but the
   /// next account never sees them counted as its own; they flush when
   /// their owner signs back in.
-  Future<void> refreshCount() => _serialized(() => _load(reload: true));
+  Future<void> refreshCount() =>
+      _serialized(() => QsStorageLock.run(() => _load(reload: true)));
 
   static String _newId() {
     final random = math.Random.secure();
