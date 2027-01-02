@@ -182,6 +182,18 @@ class _MockExamScreenState extends State<MockExamScreen>
         count: count,
       );
       if (!mounted) return;
+      if (!mockExamSessionUsable(session)) {
+        // A dealt-but-empty paper (pool emptied between setup and
+        // dealing, or every question filtered as malformed) used to
+        // enter «running» with nothing on screen and no way out but
+        // the clock. Stay on setup and say so.
+        setState(() {
+          _starting = false;
+          _runError =
+              'الخادم ما بعتش أسئلة للامتحان ده، فما بدأش. جرّب مادة تانية أو حدّث القائمة.';
+        });
+        return;
+      }
       // The pool can shrink between setup and dealing: an untouched
       // default clock rescales to the paper actually dealt (one
       // minute per question), a hand-set clock stays as set.
@@ -202,6 +214,9 @@ class _MockExamScreenState extends State<MockExamScreen>
         _deadline = DateTime.now().add(Duration(seconds: _secondsLeft));
         _timeExpired = false;
         _starting = false;
+        // A setup refresh that failed while the paper was being
+        // dealt must not paint its banner over the running exam.
+        _runError = null;
       });
       _clock
         ..reset()
@@ -315,6 +330,9 @@ class _MockExamScreenState extends State<MockExamScreen>
     _examSeconds = 0;
     setState(() {
       _phase = _Phase.setup;
+      // A refresh that landed during the exam may have retired the
+      // picked subject; setup must not reopen dead on 0 available.
+      _subject = mockExamResolveSubject(_subject, _subjects);
       if (!_minutesTouched) {
         _minutes = mockExamDefaultMinutes(_effectiveCount);
       }
@@ -357,6 +375,7 @@ class _MockExamScreenState extends State<MockExamScreen>
       runError: _runError,
       timeExpired: _timeExpired,
       onRetryLoad: _loadSubjects,
+      onRefreshLoad: _loadSubjects,
       onPickSubject: _pickSubject,
       onPickCount: _pickCount,
       onMinutesChanged: (minutes) {
@@ -423,6 +442,7 @@ class MockExamView extends StatefulWidget {
     required this.runError,
     this.timeExpired = false,
     required this.onRetryLoad,
+    this.onRefreshLoad,
     required this.onPickSubject,
     required this.onPickCount,
     required this.onMinutesChanged,
@@ -453,6 +473,11 @@ class MockExamView extends StatefulWidget {
   final String? runError;
   final bool timeExpired;
   final VoidCallback onRetryLoad;
+
+  /// Awaited by pull-to-refresh so its spinner tracks the real load;
+  /// without it the indicator vanished the instant the pull ended
+  /// while the subjects were still in flight.
+  final Future<void> Function()? onRefreshLoad;
   final ValueChanged<String> onPickSubject;
   final ValueChanged<int> onPickCount;
   final ValueChanged<int> onMinutesChanged;
@@ -520,12 +545,13 @@ class _MockExamViewState extends State<MockExamView> {
       );
       // The clock can expire (and auto-submit, even land the result)
       // while this dialog sits open; its «سلّم برضه» must not submit
-      // a second time over that.
+      // a second time over that. But when that auto-submit failed,
+      // the frozen paper still needs its resubmit — confirming here
+      // is exactly that, not a second live submission.
       if (confirmed == true &&
           mounted &&
           phase == MockExamPhase.running &&
-          !scoring &&
-          !timeExpired) {
+          !scoring) {
         onFinish();
       }
     } finally {
@@ -535,7 +561,7 @@ class _MockExamViewState extends State<MockExamView> {
 
   Future<void> _copyPaper(MockExamResult scored) async {
     if (_copying) return;
-    _copying = true;
+    setState(() => _copying = true);
     try {
       await copyMockExamPaper(questions: questions, result: scored);
       if (mounted) {
@@ -551,7 +577,7 @@ class _MockExamViewState extends State<MockExamView> {
         );
       }
     } finally {
-      _copying = false;
+      if (mounted) setState(() => _copying = false);
     }
   }
 
@@ -592,7 +618,8 @@ class _MockExamViewState extends State<MockExamView> {
       // the exam a stray pull must never reload anything.
       child: phase == MockExamPhase.setup && !loading
           ? RefreshIndicator(
-              onRefresh: () async => onRetryLoad(),
+              onRefresh: widget.onRefreshLoad ??
+                  () async => onRetryLoad(),
               child: list,
             )
           : list,
@@ -1533,3 +1560,9 @@ Future<void> copyMockExamPaper({
 }) =>
     Clipboard.setData(ClipboardData(
         text: mockExamPaperText(questions: questions, result: result)));
+
+/// A dealt session the exam can actually run: a real session id to
+/// score against and at least one question to answer. Anything else
+/// is a setup failure, never a blank running exam.
+bool mockExamSessionUsable(MockExamSession session) =>
+    session.sessionId.trim().isNotEmpty && session.questions.isNotEmpty;

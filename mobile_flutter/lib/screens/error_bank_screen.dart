@@ -157,7 +157,7 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
 
   Future<void> _clearResolved() async {
     if (_clearing) return;
-    _clearing = true;
+    setState(() => _clearing = true);
     try {
       final rawCleared = await widget.repository.clearResolvedErrorBank();
       final cleared = rawCleared < 0 ? 0 : rawCleared;
@@ -175,7 +175,11 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
           ? error.message
           : 'تعذر مسح الأسئلة المتصلحة. حاول مرة أخرى.');
     } finally {
-      _clearing = false;
+      if (mounted) {
+        setState(() => _clearing = false);
+      } else {
+        _clearing = false;
+      }
     }
   }
 
@@ -252,6 +256,7 @@ class _ErrorBankScreenState extends State<ErrorBankScreen> {
                     onClearResolved: _clearResolved,
                     onOpenQuiz: _openQuiz,
                     refreshError: _error,
+                    clearing: _clearing,
                   ),
       ),
     );
@@ -271,6 +276,7 @@ class ErrorBankView extends StatelessWidget {
     required this.onClearResolved,
     required this.onOpenQuiz,
     this.refreshError,
+    this.clearing = false,
   });
 
   final List<ErrorBankItem> items;
@@ -285,6 +291,10 @@ class ErrorBankView extends StatelessWidget {
   /// A failed refresh over an existing list: shown as a banner, the
   /// list itself stays.
   final String? refreshError;
+
+  /// A clear (plus its resync) is in flight: the button says so and
+  /// stops taking taps instead of silently swallowing them.
+  final bool clearing;
 
   @override
   Widget build(BuildContext context) {
@@ -316,7 +326,7 @@ class ErrorBankView extends StatelessWidget {
             _RefreshErrorBanner(message: refreshError!),
           ],
           const SizedBox(height: QsSpace.lg),
-          if (smartData != null && smartData.hasData) ...[
+          if (smartData != null && errorBankSmartHasVisibleData(smartData)) ...[
             if (smartFailed) ...[
               QsRise(
                 index: 2,
@@ -405,9 +415,9 @@ class ErrorBankView extends StatelessWidget {
               ),
           const SizedBox(height: QsSpace.sm),
           QsGhostButton(
-            label: 'امسح الأسئلة المتصلحة',
+            label: clearing ? 'بنمسح الأسئلة المتصلحة…' : 'امسح الأسئلة المتصلحة',
             icon: Icons.cleaning_services_rounded,
-            onPressed: onClearResolved,
+            onPressed: clearing ? null : onClearResolved,
           ),
         ],
       ),
@@ -457,7 +467,13 @@ class _SmartReviewCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.qs;
-    final change = errorBankSafeChange(data.accuracyChange);
+    final change = errorBankDisplayAccuracyChange(
+      currentCompleted: data.currentCompleted,
+      currentAccuracy: data.currentAccuracy,
+      previousCompleted: data.previousCompleted,
+      previousAccuracy: data.previousAccuracy,
+      serverChange: data.accuracyChange,
+    );
     final cards = errorBankVisibleSmartCards(data.cards);
     return QsCard(
       child: Column(
@@ -758,7 +774,7 @@ class _ErrorRetrySheetState extends State<ErrorRetrySheet> {
           Text('جرّب السؤال تاني', style: QsType.title(t)),
           const SizedBox(height: QsSpace.sm),
           Text(
-              item.questionText.isEmpty
+              item.questionText.trim().isEmpty
                   ? 'سؤال من غير نص محفوظ'
                   : item.questionText,
               style: QsType.cardTitle(t).copyWith(height: 1.7)),
@@ -943,7 +959,18 @@ List<SmartReviewCard> errorBankVisibleSmartCards(
       byTopic[topic] = card;
     }
   }
-  return byTopic.values.toList(growable: false);
+  final visible = byTopic.values.toList()
+    // «أضعف مواضيعك» must read weakest first even when the payload
+    // arrives unordered; more attempts break an accuracy tie (the
+    // better-proven weakness ranks first).
+    ..sort((a, b) {
+      final byAccuracy = errorBankSafePercent(a.accuracy)
+          .compareTo(errorBankSafePercent(b.accuracy));
+      return byAccuracy != 0
+          ? byAccuracy
+          : b.attempts.compareTo(a.attempts);
+    });
+  return visible;
 }
 
 /// A period with nothing completed has no accuracy: printing the
@@ -955,3 +982,31 @@ double errorBankPeriodAccuracy(int completed, double accuracy) =>
 /// current completions there is no «دقتك نزلت» to report.
 bool errorBankShowAccuracyChange(int currentCompleted, int previousCompleted) =>
     currentCompleted > 0 && previousCompleted > 0;
+
+/// The smart-review card earns its place only with something real to
+/// print: a payload whose cards are all attempt-less and whose
+/// periods completed nothing used to render a card of zeroes.
+bool errorBankSmartHasVisibleData(SmartReviewData data) =>
+    data.currentCompleted > 0 ||
+    data.previousCompleted > 0 ||
+    errorBankVisibleSmartCards(data.cards).isNotEmpty;
+
+/// Accuracy change that agrees with the two period percents printed
+/// beside it: a payload change contradicting its own periods
+/// («زادت 50» over 10% after 90%) must not be the sentence. With a
+/// period missing there is nothing to derive from, so the guarded
+/// server value stands (the sentence itself stays hidden then).
+double errorBankDisplayAccuracyChange({
+  required int currentCompleted,
+  required double currentAccuracy,
+  required int previousCompleted,
+  required double previousAccuracy,
+  required double serverChange,
+}) {
+  if (currentCompleted <= 0 || previousCompleted <= 0) {
+    return errorBankSafeChange(serverChange);
+  }
+  final derived = errorBankSafePercent(currentAccuracy) -
+      errorBankSafePercent(previousAccuracy);
+  return derived.clamp(-100, 100).toDouble();
+}

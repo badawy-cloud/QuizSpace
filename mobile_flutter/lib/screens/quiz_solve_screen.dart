@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -214,6 +215,33 @@ String essayGradingAdverb(String essayGradingMode) =>
     essayGradingMode.trim().toLowerCase() == 'ai'
         ? 'بالذكاء الاصطناعي'
         : 'يدويًا';
+
+/// The Arabic cause a transport failure can honestly name, or null when
+/// the error is not one of those: a dropped connection and a slow
+/// server ask different things of the learner, and neither is the
+/// generic «تعذر» line.
+String? solveTransportFailureNote(Object error) => error is SocketException
+    ? 'مفيش اتصال بالخادم'
+    : error is TimeoutException
+        ? 'الخادم اتأخر في الرد'
+        : null;
+
+/// What a failed per-question check keeps for its banner. The server's
+/// stable refusal code rides on the exception, not in its Arabic
+/// message, so reading `error.toString()` alone lost the two codes
+/// the banner words precisely; a session refusal keeps its own Arabic
+/// cause instead of collapsing into the generic line.
+String checkFailureReasonText(Object error) {
+  if (error is MobileSessionException) {
+    final code = error.code?.trim() ?? '';
+    if (code == 'answer_key_unavailable' ||
+        code == 'check_budget_exhausted') {
+      return code;
+    }
+    if (error.message.trim().isNotEmpty) return error.message.trim();
+  }
+  return solveTransportFailureNote(error) ?? '';
+}
 
 class QuizSolveScreen extends StatefulWidget {
   const QuizSolveScreen({
@@ -608,8 +636,12 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
       }
     } catch (error) {
       // A refusal or a failure is not a verdict. Keep the real cause so
-      // the banner can name it instead of a generic failure.
-      _checkFailureReasons[page] = error.toString();
+      // the banner can name it instead of a generic failure — but only
+      // on the paper that asked: a late failure from the previous
+      // quiz must not word this one's banner.
+      if (generation == _generation) {
+        _checkFailureReasons[page] = checkFailureReasonText(error);
+      }
     } finally {
       if (mounted && generation == _generation) {
         setState(() {
@@ -805,15 +837,21 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
     } catch (error) {
       if (!mounted || generation != _generation) return;
       setState(() => _submitting = false);
+      // A failed essay resubmit stands on the result screen, where
+      // there is no «إنهاء وحفظ» button to name: point at the door
+      // that is actually on screen.
+      final resubmitting = _result != null;
+      final retryDoor =
+          resubmitting ? '«ابعت الإجابة المقالية تاني»' : 'إنهاء وحفظ';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             error is MobileSessionException
                 ? error.message
                 : error is TimeoutException
-                    ? 'الخادم اتأخر في الرد وحفظ المحاولة ما اتأكدش. دوس إنهاء وحفظ تاني، نفس المحاولة مش هتتحسب مرتين.'
+                    ? 'الخادم اتأخر في الرد وحفظ المحاولة ما اتأكدش. دوس $retryDoor تاني، نفس المحاولة مش هتتحسب مرتين.'
                     : error is SocketException
-                        ? 'مفيش اتصال بالخادم. إجاباتك لسه هنا، وصّل النت ودوس إنهاء وحفظ تاني.'
+                        ? 'مفيش اتصال بالخادم. إجاباتك لسه هنا، وصّل النت ودوس $retryDoor تاني.'
                         : 'تعذر حفظ المحاولة. إجاباتك لسه هنا، حاول مرة أخرى.',
           ),
         ),
@@ -1009,7 +1047,9 @@ class _QuizSolveScreenState extends State<QuizSolveScreen>
                 // member's next move differs with it.
                 body: _error is MobileSessionException
                     ? (_error as MobileSessionException).message
-                    : 'تعذر فتح الاختبار دلوقتي. جرّب تفتحه تاني، ولو المشكلة فضلت موجودة اختار اختبارًا تاني.',
+                    : solveTransportFailureNote(_error!) != null
+                        ? '${solveTransportFailureNote(_error!)}. وصّل النت وجرّب تفتح الاختبار تاني، إجاباتك مش هتضيع لأنك لسه ما بدأتش.'
+                        : 'تعذر فتح الاختبار دلوقتي. جرّب تفتحه تاني، ولو المشكلة فضلت موجودة اختار اختبارًا تاني.',
                 onRetry: () {
                   // A double tap before the rebuild started two loads;
                   // the second reset the clock the first had started.
@@ -1592,7 +1632,14 @@ class _SolveBody extends StatelessWidget {
                                 'check_budget_exhausted',
                               )
                                 ? 'وصلت لحد التحقق الفوري، اختيارك محفوظ والنتيجة عند التسليم'
-                                : 'تعذر التحقق من الإجابة الآن، اختيارك محفوظ')
+                                // The real Arabic cause the check kept
+                                // (an expired session, no connection…),
+                                // never a raw English exception string.
+                                : _arabicScript.hasMatch(
+                                    view.checkFailureReasons[page] ?? '',
+                                  )
+                                    ? '${view.checkFailureReasons[page]} — اختيارك محفوظ وهيتحسب عند التسليم'
+                                    : 'تعذر التحقق من الإجابة الآن، اختيارك محفوظ')
                         : 'تم تسجيل إجابتك';
     final statusColor = revealed
         ? (pickedRight ? t.success : t.brick)
@@ -1771,6 +1818,10 @@ class _SolveBody extends StatelessWidget {
                                   t,
                                 ).copyWith(fontSize: 19, height: 1.5),
                 ),
+                if (question.imageUrl.trim().isNotEmpty) ...[
+                  const SizedBox(height: QsSpace.md),
+                  _QuestionImage(imageUrl: question.imageUrl),
+                ],
                 const SizedBox(height: QsSpace.lg),
                 if (question.isEssay)
                   _EssayField(
@@ -1862,6 +1913,86 @@ class _SolveBody extends StatelessWidget {
           ),
       ),
       ],
+    );
+  }
+}
+
+/// The picture a question carries (`imageUrl` from the creator), drawn
+/// wherever the question itself is drawn. The solve, card and review
+/// surfaces all used to drop it, so a question that asks about its
+/// image was unanswerable on the phone. Uploads arrive as an http(s)
+/// URL, a site-relative path, or an inline data URI; anything else —
+/// or a load that fails — says so instead of silently vanishing.
+class _QuestionImage extends StatelessWidget {
+  const _QuestionImage({required this.imageUrl});
+
+  final String imageUrl;
+
+  static final _dataUri = RegExp(
+    r'^data:image/[^;,]+;base64,(.+)$',
+    dotAll: true,
+  );
+
+  Widget _unavailable(BuildContext context) {
+    final t = context.qs;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(QsSpace.md),
+      decoration: BoxDecoration(
+        color: t.paperDeep,
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        border: Border.all(color: t.lineStrong),
+      ),
+      child: Text(
+        'صورة السؤال ما اتحمّلتش. لو السؤال معتمد عليها، جرّب تفتح الاختبار تاني على اتصال أحسن.',
+        textAlign: TextAlign.center,
+        style: QsType.small(t).copyWith(color: t.ink, height: 1.6),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final url = imageUrl.trim();
+    if (url.isEmpty) return const SizedBox.shrink();
+    final Widget image;
+    final data = _dataUri.firstMatch(url);
+    if (data != null) {
+      try {
+        image = Image.memory(
+          base64Decode(data.group(1)!.replaceAll(RegExp(r'\s'), '')),
+          fit: BoxFit.contain,
+          semanticLabel: 'صورة السؤال',
+          errorBuilder: (context, error, stackTrace) =>
+              _unavailable(context),
+        );
+      } catch (_) {
+        return _unavailable(context);
+      }
+    } else if (url.startsWith('http://') ||
+        url.startsWith('https://') ||
+        url.startsWith('/')) {
+      image = Image.network(
+        url.startsWith('/') ? 'https://quiz-space.live$url' : url,
+        fit: BoxFit.contain,
+        semanticLabel: 'صورة السؤال',
+        loadingBuilder: (context, child, progress) => progress == null
+            ? child
+            : const SizedBox(
+                height: 140,
+                child: Center(child: CircularProgressIndicator()),
+              ),
+        errorBuilder: (context, error, stackTrace) => _unavailable(context),
+      );
+    } else {
+      return _unavailable(context);
+    }
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 280),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(QsRadius.tile),
+        child: image,
+      ),
     );
   }
 }
@@ -2417,11 +2548,16 @@ class _FlashcardsDeck extends StatelessWidget {
                 children: [
                   Text(
                     question.text,
+                    textDirection: quizTextDirection(question.text),
                     textAlign: TextAlign.center,
                     style: QsType.cardTitle(
                       t,
                     ).copyWith(fontSize: 19, height: 1.5),
                   ),
+                  if (question.imageUrl.trim().isNotEmpty) ...[
+                    const SizedBox(height: QsSpace.md),
+                    _QuestionImage(imageUrl: question.imageUrl),
+                  ],
                   if (!question.isEssay && question.options.isNotEmpty) ...[
                     const SizedBox(height: QsSpace.lg),
                     for (var i = 0; i < question.options.length; i++)
@@ -2764,7 +2900,12 @@ class _CardBack extends StatelessWidget {
             ),
             if (text.isNotEmpty) ...[
               const SizedBox(height: QsSpace.md),
-              Text(text, textAlign: TextAlign.center, style: QsType.body(t)),
+              Text(
+                text,
+                textDirection: quizTextDirection(text),
+                textAlign: TextAlign.center,
+                style: QsType.body(t),
+              ),
             ],
             const SizedBox(height: QsSpace.md),
             Text(
@@ -2790,6 +2931,7 @@ class _CardBack extends StatelessWidget {
             const SizedBox(height: QsSpace.md),
             Text(
               answer!,
+              textDirection: quizTextDirection(answer!),
               textAlign: TextAlign.center,
               style: QsType.title(t).copyWith(fontSize: 24, height: 1.45),
             ),
@@ -2805,6 +2947,7 @@ class _CardBack extends StatelessWidget {
                 ),
                 child: Text(
                   question.explanation,
+                  textDirection: quizTextDirection(question.explanation),
                   style: QsType.small(
                     t,
                   ).copyWith(color: t.inkSoft, height: 1.6),
@@ -3068,6 +3211,7 @@ class _QuizResultViewState extends State<QuizResultView> {
       answers: widget.answers,
       verdicts: widget.verdicts,
       correctAnswers: widget.correctAnswers,
+      reveals: widget.reveals,
       essayQuestions: widget.essayQuestions,
       score: _score,
       // Same denominator the screen and share text print: while essays
@@ -3553,8 +3697,13 @@ class _ReviewCard extends StatelessWidget {
           const SizedBox(height: QsSpace.sm),
           Text(
             question.text,
+            textDirection: quizTextDirection(question.text),
             style: QsType.cardTitle(t).copyWith(fontSize: 15.5),
           ),
+          if (question.imageUrl.trim().isNotEmpty) ...[
+            const SizedBox(height: QsSpace.sm),
+            _QuestionImage(imageUrl: question.imageUrl),
+          ],
           const SizedBox(height: QsSpace.sm),
           if (essay) ...[
             Container(
@@ -3567,6 +3716,7 @@ class _ReviewCard extends StatelessWidget {
               ),
               child: Text(
                 (answer ?? '').trim().isEmpty ? 'مفيش إجابة مكتوبة' : answer!,
+                textDirection: quizTextDirection(answer ?? ''),
                 style: QsType.small(t).copyWith(color: t.ink, height: 1.6),
               ),
             ),
@@ -3606,6 +3756,8 @@ class _ReviewCard extends StatelessWidget {
                   Expanded(
                     child: Text(
                       question.options[row.index],
+                      textDirection:
+                          quizTextDirection(question.options[row.index]),
                       style: QsType.small(t).copyWith(
                         color: row.right || row.chosenWrong ? t.ink : t.inkSoft,
                         fontWeight: row.right || row.chosenWrong
@@ -3686,6 +3838,11 @@ class _EssayFieldState extends State<_EssayField> {
     text: widget.initialText,
   );
 
+  /// An English written answer typed into a fixed-RTL field renders
+  /// its punctuation and numbers in the wrong order; the field
+  /// follows the script actually being written.
+  late TextDirection _direction = quizTextDirection(widget.initialText);
+
   @override
   void didUpdateWidget(covariant _EssayField oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -3728,8 +3885,14 @@ class _EssayFieldState extends State<_EssayField> {
           minLines: 4,
           maxLines: 10,
           maxLength: 4000,
-          textDirection: TextDirection.rtl,
-          onChanged: (value) => widget.onChanged?.call(widget.page, value),
+          textDirection: _direction,
+          onChanged: (value) {
+            widget.onChanged?.call(widget.page, value);
+            final direction = quizTextDirection(value);
+            if (direction != _direction && mounted) {
+              setState(() => _direction = direction);
+            }
+          },
           decoration: InputDecoration(
             hintText: 'اكتب إجابتك هنا…',
             alignLabelWithHint: true,
@@ -3790,7 +3953,9 @@ class _QuestionRatingRowState extends State<_QuestionRatingRow> {
           content: Text(
             error is MobileSessionException
               ? error.message
-                : 'تعذر حفظ تقييمك للسؤال. حاول مرة أخرى.',
+                : solveTransportFailureNote(error) != null
+                    ? '${solveTransportFailureNote(error)}. تقييمك ما اتحفظش، وصّل النت وحاول مرة أخرى.'
+                    : 'تعذر حفظ تقييمك للسؤال. حاول مرة أخرى.',
           ),
         ),
       );
@@ -3907,6 +4072,7 @@ String printableResultHtml({
   required List<String?> answers,
   required Map<int, bool> verdicts,
   required Map<int, String> correctAnswers,
+  Map<int, QuizAnswerCheck> reveals = const {},
   required Set<int> essayQuestions,
   required int score,
   required int total,
@@ -3941,7 +4107,9 @@ String printableResultHtml({
     final answer = index < answers.length ? answers[index] : null;
     final essay = essayQuestions.contains(index) || question.isEssay;
     final verdict = verdicts[index];
-    final state = essay
+    // A graded essay carries a verdict like any other question: the
+    // printable copy must not keep it «في انتظار التصحيح» forever.
+    final state = essay && verdict == null
         ? ((answer ?? '').trim().isEmpty
             ? 'مفيش إجابة مكتوبة'
             : '<span class="wait">في انتظار التصحيح</span>')
@@ -3955,10 +4123,22 @@ String printableResultHtml({
       ..writeln(
         '<p><strong>${index + 1}. ${_escapeHtml(question.text)}</strong> — $state</p>',
       );
+    final image = question.imageUrl.trim();
+    if (image.startsWith('http://') || image.startsWith('https://')) {
+      buffer.writeln(
+        '<p><img src="${_escapeHtml(image)}" alt="صورة السؤال" '
+        'style="max-width:100%"></p>',
+      );
+    }
     if ((answer ?? '').trim().isNotEmpty) {
       buffer.writeln('<p>إجابتي: ${_escapeHtml(answer!.trim())}</p>');
     }
-    final correct = correctAnswers[index] ?? '';
+    // The review read may never have landed; the reveal the check
+    // already handed over is the same right answer the screen shows.
+    final revealed = reveals[index]?.correctAnswer ?? '';
+    final correct = (correctAnswers[index] ?? '').isNotEmpty
+        ? correctAnswers[index]!
+        : revealed;
     if (!essay && correct.isNotEmpty && verdict != true) {
       buffer.writeln('<p>الإجابة الصحيحة: ${_escapeHtml(correct)}</p>');
     }

@@ -38,11 +38,14 @@ class QuizOfflinePack {
   /// malformed row out would shift every later question onto its
   /// neighbour's key and answers.
   List<Map<String, dynamic>> get questions {
-    final raw = quiz['questions'];
-    if (raw is! List) return const [];
+    final raw = _questionRows(quiz);
+    if (raw == null) return const [];
     return [
+      // Frozen deep copies: a shallow copy shared the nested
+      // options list with the pack, so a caller mutating a row it
+      // was handed rewrote the key the next verdict judges by.
       for (final row in raw)
-        if (row is Map) _stringMap(row) else const <String, dynamic>{},
+        if (row is Map) _frozenMap(row) else const <String, dynamic>{},
     ];
   }
 
@@ -70,39 +73,55 @@ class QuizOfflinePack {
     final options = question['options'];
     if (options is! List || options.isEmpty) return null;
     // First usable alias: a blank/fractional first field must not
-    // shadow the valid second one in a merged row.
-    final parsed =
-        _firstIntegral(question, const ['correctIndex', 'correct_index']);
-    final answer =
-        _firstScalar(question, const ['correctAnswer', 'correct_answer']);
+    // shadow the valid second one in a merged row. Usable means
+    // naming a real option: an index past the options (or on a
+    // blank slot) and an answer text naming no option are stale
+    // copies, so a later alias that does name an option wins over
+    // them instead of the key vanishing with the first field.
+    final indexCandidates =
+        _integralCandidates(question, const ['correctIndex', 'correct_index']);
+    final answerCandidates =
+        _scalarCandidates(question, const ['correctAnswer', 'correct_answer']);
+    var answer = answerCandidates.isEmpty ? '' : answerCandidates.first;
+    for (final candidate in answerCandidates) {
+      if (options.any((o) => _scalarText(o) == candidate)) {
+        answer = candidate;
+        break;
+      }
+    }
     final byText = answer.isEmpty
         ? -1
         : options.indexWhere((o) => _scalarText(o) == answer);
-    if (parsed != null && parsed >= 0 && parsed < options.length) {
-      final keyText = _scalarText(options[parsed]);
-      // A key pointing at a blank/non-scalar option names nothing;
-      // fall through to the answer text instead of judging every
-      // pick against "".
-      if (keyText.isNotEmpty) {
-        // The model (and the server, which grades submitted texts)
-        // lets a disagreeing answer text win over the stored
-        // position; judging by position alone here made the offline
-        // verdict contradict both.
-        if (answer.isNotEmpty && keyText != answer && byText >= 0) {
-          return byText;
-        }
-        return parsed;
+    // Index aliases landing on a non-blank option, in alias order.
+    // A key pointing at a blank/non-scalar option names nothing;
+    // judging every pick against "" would fabricate verdicts.
+    final byPositions = [
+      for (final candidate in indexCandidates)
+        if (candidate >= 0 &&
+            candidate < options.length &&
+            _scalarText(options[candidate]).isNotEmpty)
+          candidate,
+    ];
+    if (byText >= 0) {
+      // The model (and the server, which grades submitted texts)
+      // lets a disagreeing answer text win over the stored
+      // position; judging by position alone here made the offline
+      // verdict contradict both. An index alias pointing at a copy
+      // of that same text keeps its exact copy.
+      for (final position in byPositions) {
+        if (_scalarText(options[position]) == answer) return position;
       }
+      return byText;
     }
-    return byText >= 0 ? byText : null;
+    return byPositions.isEmpty ? null : byPositions.first;
   }
 
   /// Instant verdict for one pick, or null when this pack cannot judge
   /// it (essay / keyless) — never a guess dressed as a verdict.
   bool? verdict(int questionIndex, int selectedIndex) {
     if (questionIndex < 0) return null;
-    final raw = quiz['questions'];
-    if (raw is! List) return null;
+    final raw = _questionRows(quiz);
+    if (raw == null) return null;
     // Server indexing, as [questions]: a non-map row still occupies
     // its position. Only the judged row is copied — this runs on
     // every tap, so it must not rebuild the whole question list to
@@ -175,7 +194,10 @@ class QuizOfflinePack {
         'quiz_id': quizId,
         'owner_uid': ownerUid,
         'fetched_at_ms': fetchedAtMs,
-        'quiz': quiz,
+        // A deep copy: handing out the pack's own quiz map let a
+        // caller editing the map rewrite the paper and key this
+        // pack still judges by.
+        'quiz': _deepCopyMap(quiz),
       };
 
   static QuizOfflinePack? fromMap(Map<String, dynamic> map) {
@@ -187,7 +209,8 @@ class QuizOfflinePack {
     // inner id names a different quiz would serve that quiz's paper
     // and key under this quiz's slot (and submit against the inner
     // id). An absent inner id is tolerated — older rows omit it.
-    final innerId = _idText(quiz['id']);
+    final innerId =
+        _firstId(_stringMap(quiz), const ['id', 'quiz_id', 'quizId']);
     if (innerId.isNotEmpty && innerId != quizId) return null;
     return QuizOfflinePack(
       quizId: quizId,
@@ -195,8 +218,13 @@ class QuizOfflinePack {
       // A string/NaN timestamp must not throw the cast and get the
       // whole pack deleted as corrupt; unparseable reads as epoch,
       // which the expiry check then removes.
+      // A zero/negative first alias is corruption, not a fetch
+      // time; it must not bury a real timestamp in the second
+      // alias and get a fresh pack discarded as epoch-expired.
       fetchedAtMs:
-          _firstIntegral(map, const ['fetched_at_ms', 'fetchedAtMs']) ?? 0,
+          _firstPositiveIntegral(map, const ['fetched_at_ms', 'fetchedAtMs']) ??
+              _firstIntegral(map, const ['fetched_at_ms', 'fetchedAtMs']) ??
+              0,
       // Deep-frozen: a decoded pack is cached and handed to every
       // tap; a caller mutating the map it received must not rewrite
       // the key the next verdict judges by.
@@ -241,6 +269,8 @@ String _firstScalar(Map<String, dynamic> map, List<String> keys) {
 /// 123.0 must still match the "123" a load asks for, instead of
 /// reading as a different quiz and getting the pack discarded.
 String _idText(dynamic value) {
+  // A boolean is corruption, not the id "true".
+  if (value is bool) return '';
   if (value is num &&
       value.isFinite &&
       value.abs() < 9007199254740992 &&
@@ -248,6 +278,42 @@ String _idText(dynamic value) {
     return '${value.toInt()}';
   }
   return _scalarText(value);
+}
+
+/// Every alias carrying usable text, in alias order.
+List<String> _scalarCandidates(Map<String, dynamic> map, List<String> keys) => [
+      for (final key in keys)
+        if (_scalarText(map[key]).isNotEmpty) _scalarText(map[key]),
+    ];
+
+/// The question rows under whichever list key carries them: a
+/// merged payload may name the paper `items` beside an empty or
+/// absent `questions`, and reading only `questions` saved (or
+/// served) an empty paper. Mirrors the detail model's reading so
+/// the pack and the screen speak about the same questions.
+List<dynamic>? _questionRows(Map<dynamic, dynamic> quiz) {
+  List<dynamic>? firstList;
+  for (final key in const ['questions', 'items']) {
+    final value = quiz[key];
+    if (value is List) {
+      if (value.isNotEmpty) return value;
+      firstList ??= value;
+    }
+  }
+  return firstList;
+}
+
+/// A mutable deep copy with string keys, whatever key types the
+/// nested rows arrived with.
+Map<String, dynamic> _deepCopyMap(Map<dynamic, dynamic> map) => {
+      for (final entry in map.entries)
+        '${entry.key}': _deepCopyValue(entry.value),
+    };
+
+dynamic _deepCopyValue(dynamic value) {
+  if (value is Map) return _deepCopyMap(value);
+  if (value is List) return [for (final item in value) _deepCopyValue(item)];
+  return value;
 }
 
 String _firstId(Map<String, dynamic> map, List<String> keys) {
@@ -287,13 +353,17 @@ dynamic _frozenValue(dynamic value) {
 /// against a stale key.
 bool _isEssayRow(Map<String, dynamic> question) {
   for (final key in const ['type', 'questionType']) {
-    final type = _scalarText(question[key]).toLowerCase();
+    // Separators are spelling, not meaning: "open ended" and
+    // "short answer" are essays too, as the detail model reads
+    // them; judging one here contradicted the screen.
+    final type = _scalarText(question[key])
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\s-]+'), '_');
     if (type == 'essay' ||
         type == 'open' ||
         type == 'open_ended' ||
-        type == 'open-ended' ||
-        type == 'short_answer' ||
-        type == 'short-answer') {
+        type == 'openended' ||
+        type == 'short_answer') {
       return true;
     }
   }
@@ -339,7 +409,15 @@ double? _parseNumberString(String raw) {
       buffer.writeCharCode(unit);
     }
   }
-  return double.tryParse(buffer.toString());
+  var text = buffer.toString();
+  // Western grouping/decimal commas, as in the detail model:
+  // "1,000" and "4,5" read as no number at all without this.
+  if (RegExp(r'^-?\d{1,3}(,\d{3})+(\.\d+)?$').hasMatch(text)) {
+    text = text.replaceAll(',', '');
+  } else if (RegExp(r'^-?\d+,\d+$').hasMatch(text)) {
+    text = text.replaceAll(',', '.');
+  }
+  return double.tryParse(text);
 }
 
 /// An exact integer from an int, an integral double (1.0), or a
@@ -367,6 +445,20 @@ int? _firstIntegral(Map<String, dynamic> map, List<String> keys) {
   for (final key in keys) {
     final value = _integralValue(map[key]);
     if (value != null) return value;
+  }
+  return null;
+}
+
+/// Every alias carrying an exact integer, in alias order.
+List<int> _integralCandidates(Map<String, dynamic> map, List<String> keys) => [
+      for (final key in keys)
+        if (_integralValue(map[key]) != null) _integralValue(map[key])!,
+    ];
+
+/// The first alias carrying a positive exact integer.
+int? _firstPositiveIntegral(Map<String, dynamic> map, List<String> keys) {
+  for (final value in _integralCandidates(map, keys)) {
+    if (value > 0) return value;
   }
   return null;
 }
@@ -582,21 +674,18 @@ class QuizOfflinePackStore {
     // Snapshot the quiz map now, before the mutation queue: the
     // caller still holds the map it handed over, and mutating it
     // while this save waits behind another would store a paper
-    // (or a different quiz's paper) nobody asked to save. A map
-    // that cannot round-trip through JSON keeps the original and
-    // is refused at encode time in [_save], as before.
-    var snapshot = pack;
-    try {
-      final copied = jsonDecode(jsonEncode(pack.quiz));
-      if (copied is Map) {
-        snapshot = QuizOfflinePack(
-          quizId: pack.quizId,
-          ownerUid: pack.ownerUid,
-          fetchedAtMs: pack.fetchedAtMs,
-          quiz: _stringMap(copied),
-        );
-      }
-    } catch (_) {}
+    // (or a different quiz's paper) nobody asked to save.
+    // A deep copy with string keys: a JSON round trip threw on
+    // nested rows keyed by non-strings (which the pack's own
+    // readers stringify happily), so such a pack silently never
+    // saved. Values JSON cannot encode still refuse at encode
+    // time in [_save], as before.
+    final snapshot = QuizOfflinePack(
+      quizId: pack.quizId,
+      ownerUid: pack.ownerUid,
+      fetchedAtMs: pack.fetchedAtMs,
+      quiz: _deepCopyMap(pack.quiz),
+    );
     return _serialized(() => QsStorageLock.run(() => _save(snapshot)));
   }
 
@@ -617,7 +706,7 @@ class QuizOfflinePackStore {
     // carries no question the member could be shown, is a glitched
     // fetch: storing it would overwrite a good pack with another
     // quiz's paper (or an empty one) under this quiz's slot.
-    final innerId = _idText(pack.quiz['id']);
+    final innerId = _firstId(pack.quiz, const ['id', 'quiz_id', 'quizId']);
     if ((innerId.isNotEmpty && innerId != quizId) || !pack.hasShownQuestion) {
       return;
     }
@@ -694,7 +783,21 @@ class QuizOfflinePackStore {
     final index = _rebuiltIndex(prefs)..remove(key);
     index.add(key);
     while (index.length > maxPacks) {
-      final evicted = index.removeAt(0);
+      // A dead row — expired, corrupt, oversized, or naming a
+      // different quiz/owner than its slot — can never be loaded
+      // by anyone, yet left standing it evicts a fresh pack to
+      // make room for itself. Sweep dead rows first, wherever
+      // they sit; only then evict the oldest living pack. The
+      // pack just written is never swept.
+      var evicted = index.first;
+      for (final candidate in index) {
+        if (candidate == key) continue;
+        if (_isDeadRow(prefs, candidate)) {
+          evicted = candidate;
+          break;
+        }
+      }
+      index.remove(evicted);
       final parsed = _parsePackKey(evicted);
       if (parsed != null) {
         _forgetPack(parsed.$1, parsed.$2);
@@ -726,6 +829,35 @@ class QuizOfflinePackStore {
     // pack that was never verified against what was stored.
     final decoded = _tryDecode(raw);
     if (decoded != null) _remember(raw, decoded);
+  }
+
+  /// Whether a stored row can never serve anyone: oversized,
+  /// undecodable, expired, or naming a different quiz/owner than
+  /// its slot (such a row is unreachable — each account loads by
+  /// its own slot, and a legacy row serves only the quiz its slot
+  /// names). A living row is remembered decoded, so repeated
+  /// shelf-pressure saves do not re-decode the whole shelf.
+  bool _isDeadRow(SharedPreferences prefs, String key) {
+    final raw = _stringPref(prefs, key);
+    if (raw == null || raw.isEmpty) return true;
+    final parsed = _parsePackKey(key);
+    if (parsed != null) {
+      final cached = _cache[(parsed.$1, parsed.$2)];
+      if (cached != null && cached.raw == raw) {
+        return _expired(cached.pack);
+      }
+    }
+    final pack = _tryDecode(raw);
+    if (pack == null || _expired(pack)) return true;
+    if (parsed != null) {
+      if (pack.quizId != parsed.$1 || pack.ownerUid != parsed.$2) {
+        return true;
+      }
+    } else if (pack.quizId != key.substring(_legacyPackPrefix.length)) {
+      return true;
+    }
+    _remember(raw, pack);
+    return false;
   }
 
   QuizOfflinePack? _tryDecode(String raw) {

@@ -53,13 +53,16 @@ class QuizQuestionModel {
         id: id,
         type: type,
         text: text,
-        options: options,
         correctAnswer: correctAnswer,
         correctIndex: correctIndex,
         explanation: explanation,
         imageUrl: imageUrl,
         serverIndex: index,
-        originalOptionIndexes: originalOptionIndexes,
+        // Copies, frozen: sharing the caller's lists meant mutating
+        // the original question's options rewrote this copy under
+        // its key (and the reverse).
+        options: List<String>.unmodifiable(options),
+        originalOptionIndexes: List<int>.unmodifiable(originalOptionIndexes),
       );
 
   factory QuizQuestionModel.fromMap(Map<String, dynamic> map) {
@@ -85,22 +88,43 @@ class QuizQuestionModel {
     // First *usable* alias wins: a blank/fractional camelCase field
     // must not shadow a valid snake_case one riding in the same row
     // (merged payloads carry both), or the key silently vanishes.
-    final parsedIndex =
-        _firstIntegral(map, const ['correctIndex', 'correct_index']);
-    final answer = _firstScalar(map, const ['correctAnswer', 'correct_answer']);
-    final byPosition =
-        parsedIndex == null ? -1 : originalPositions.indexOf(parsedIndex);
+    // Usable means more than parseable: an index past the options
+    // (or on a blank slot) and an answer text naming no option are
+    // stale copies, so a later alias that does name an option wins
+    // over them instead of the key vanishing with the first field.
+    final indexCandidates =
+        _integralCandidates(map, const ['correctIndex', 'correct_index']);
+    final answerCandidates =
+        _scalarCandidates(map, const ['correctAnswer', 'correct_answer']);
+    // The first answer alias naming an option, if any; otherwise the
+    // first answer text carried at all (stale, but still the reveal).
+    var answer = answerCandidates.isEmpty ? '' : answerCandidates.first;
+    for (final candidate in answerCandidates) {
+      if (options.contains(candidate)) {
+        answer = candidate;
+        break;
+      }
+    }
     final byAnswer = answer.isEmpty ? -1 : options.indexOf(answer);
-    final resolvedIndex =
-        byPosition >= 0 && (answer.isEmpty || options[byPosition] == answer)
-            ? byPosition
-            : byAnswer >= 0
-                ? byAnswer
-                : byPosition >= 0
-                    ? byPosition
-                    : null;
+    // Local positions of every index alias that lands on a surviving
+    // option, in alias order.
+    final byPositions = <int>[
+      for (final candidate in indexCandidates)
+        if (originalPositions.contains(candidate))
+          originalPositions.indexOf(candidate),
+    ];
+    final resolvedIndex = byAnswer >= 0
+        // Answer text wins a disagreement; an index alias pointing
+        // at a copy of that same text keeps its exact copy.
+        ? byPositions.firstWhere(
+            (position) => options[position] == answer,
+            orElse: () => byAnswer,
+          )
+        : byPositions.isEmpty
+            ? null
+            : byPositions.first;
     return QuizQuestionModel(
-      id: _firstScalar(map, const ['id', 'question_id', 'questionId']),
+      id: _firstId(map, const ['id', 'question_id', 'questionId']),
       // Trimmed and alias-normalized: " Essay ", "open_ended" and a
       // blank `type` beside questionType:"essay" must still read as
       // an essay, or the detail filter drops a written question for
@@ -114,7 +138,7 @@ class QuizQuestionModel {
       correctAnswer: answer,
       correctIndex: resolvedIndex,
       explanation: _scalarText(map['explanation']),
-      imageUrl: _firstScalar(map, const ['imageUrl', 'image_url']),
+      imageUrl: _firstUrl(map, const ['imageUrl', 'image_url']),
       originalOptionIndexes: List<int>.unmodifiable(originalPositions),
     );
   }
@@ -127,6 +151,10 @@ class QuizQuestionModel {
   /// drifted apart. A position still judges when the answer text
   /// names no option (stale text, or none stored).
   bool isCorrectOption(int index) {
+    // An essay is graded by a person even if a stale key rides in
+    // its row; claiming a pick correct here judged a written
+    // answer objectively, as the offline pack refuses to do.
+    if (isEssay) return false;
     if (index < 0 || index >= options.length) return false;
     final answer = correctAnswer.trim();
     if (answer.isNotEmpty && options.any((option) => option.trim() == answer)) {
@@ -194,7 +222,7 @@ class QuizDetailModel {
   final String essayGradingMode;
 
   factory QuizDetailModel.fromMap(Map<String, dynamic> map) {
-    final rawQuestions = map['questions'];
+    final rawQuestions = _questionRows(map);
     final questions = rawQuestions is List
         ? [
             for (var index = 0; index < rawQuestions.length; index++)
@@ -213,15 +241,23 @@ class QuizDetailModel {
     // First usable alias, as on the question rows: a blank/NaN
     // snake_case field must not shadow the camelCase value (or the
     // reverse), while a real 0 still wins over the other alias.
-    final timeLimit = _firstInt(map, const ['time_limit', 'timeLimit']) ?? 0;
-    final totalPlays = _firstInt(map, const ['total_plays', 'totalPlays']) ?? 0;
+    // In-range alias first: a negative limit or an off-scale rating
+    // is corruption, and clamping it must not shadow a valid second
+    // alias. With no in-range alias the first number still clamps,
+    // as before, and a real 0 is in range and still wins.
+    final timeLimit =
+        _firstIntInRange(map, const ['time_limit', 'timeLimit'], 0, 86400) ?? 0;
+    final totalPlays = _firstIntInRange(
+            map, const ['total_plays', 'totalPlays'], 0, 1 << 62) ??
+        0;
     final averageRating =
-        _firstDouble(map, const ['avg_rating', 'averageRating']) ?? 0;
+        _firstDoubleInRange(map, const ['avg_rating', 'averageRating'], 0, 5) ??
+            0;
     final gradingMode = _essayGradingMode(map);
-    final title = _scalarText(map['title']);
+    final title = _firstScalar(map, const ['title', 'quiz_title']);
     final category = _scalarText(map['category']);
     return QuizDetailModel(
-      id: _scalarText(map['id']),
+      id: _firstId(map, const ['id', 'quiz_id', 'quizId']),
       title: title.isEmpty ? 'اختبار بدون اسم' : title,
       description: _scalarText(map['description']),
       questions: List<QuizQuestionModel>.unmodifiable(questions),
@@ -235,7 +271,7 @@ class QuizDetailModel {
       // A five-star average: NaN/Infinity and out-of-scale values are
       // payload corruption, and a huge one would dominate ranking.
       averageRating: averageRating.clamp(0, 5).toDouble(),
-      coverUrl: _firstScalar(map, const ['cover_url', 'coverUrl']),
+      coverUrl: _firstUrl(map, const ['cover_url', 'coverUrl']),
       essayGradingMode: gradingMode,
     );
   }
@@ -273,18 +309,74 @@ String _firstScalar(Map<String, dynamic> map, List<String> keys) {
   return '';
 }
 
+/// Every alias carrying usable text, in alias order.
+List<String> _scalarCandidates(Map<String, dynamic> map, List<String> keys) => [
+      for (final key in keys)
+        if (_scalarText(map[key]).isNotEmpty) _scalarText(map[key]),
+    ];
+
+/// An id from a payload row: like [_scalarText], except a boolean
+/// is corruption, not the id "true" — a row keyed by it would file
+/// under an identity no load ever asks for. Numbers keep their
+/// integer form, as the offline pack reads them.
+String _idText(dynamic value) {
+  if (value is bool) return '';
+  return _scalarText(value);
+}
+
+String _firstId(Map<String, dynamic> map, List<String> keys) {
+  for (final key in keys) {
+    final id = _idText(map[key]);
+    if (id.isNotEmpty) return id;
+  }
+  return '';
+}
+
+/// A URL only ever arrives as text; a numeric/boolean cover or
+/// image field is corruption, and reading it as "123"/"true" sent
+/// the image loader after a relative path that cannot exist while
+/// shadowing a valid second alias.
+String _firstUrl(Map<String, dynamic> map, List<String> keys) {
+  for (final key in keys) {
+    final value = map[key];
+    if (value is String && value.trim().isNotEmpty) return value.trim();
+  }
+  return '';
+}
+
+/// The question rows under whichever list key carries them: a
+/// merged payload may name the paper `items` (the review model's
+/// own word) beside an empty or absent `questions`, and reading
+/// only `questions` presented an empty quiz.
+List<dynamic>? _questionRows(Map<String, dynamic> map) {
+  List<dynamic>? firstList;
+  for (final key in const ['questions', 'items']) {
+    final value = map[key];
+    if (value is List) {
+      if (value.isNotEmpty) return value;
+      firstList ??= value;
+    }
+  }
+  return firstList;
+}
+
 /// Canonical question type. Worker/import rows spell the written
 /// and true/false types several ways (the generator normalizes the
 /// same set); an unrecognized spelling is kept as-is.
-String _normalizedType(String raw) => switch (raw.trim().toLowerCase()) {
+String _normalizedType(String raw) =>
+    // Separators are spelling, not meaning: "open ended",
+    // "short answer" and "true false" are the same types as their
+    // underscored forms, and reading only the underscored set
+    // dropped a written question for having no options.
+    switch (raw.trim().toLowerCase().replaceAll(RegExp(r'[\s-]+'), '_')) {
       'essay' ||
       'open' ||
       'open_ended' ||
-      'open-ended' ||
-      'short_answer' ||
-      'short-answer' =>
+      'openended' ||
+      'short_answer' =>
         'essay',
-      'tf' || 'true_false' || 'truefalse' || 'true-false' || 'boolean' => 'tf',
+      'tf' || 'true_false' || 'truefalse' || 'boolean' => 'tf',
+      'multiple_choice' || 'multiplechoice' => 'mcq',
       final other => other,
     };
 
@@ -344,7 +436,17 @@ double? _parseNumberString(String raw) {
       buffer.writeCharCode(unit);
     }
   }
-  return double.tryParse(buffer.toString());
+  var text = buffer.toString();
+  // Western grouping/decimal commas ride along like the Arabic
+  // separators above: "1,000" plays and a "4,5" rating read as no
+  // number at all, so the field silently vanished. A comma in
+  // thousands position groups; a lone remaining comma is decimal.
+  if (RegExp(r'^-?\d{1,3}(,\d{3})+(\.\d+)?$').hasMatch(text)) {
+    text = text.replaceAll(',', '');
+  } else if (RegExp(r'^-?\d+,\d+$').hasMatch(text)) {
+    text = text.replaceAll(',', '.');
+  }
+  return double.tryParse(text);
 }
 
 double? _numericValue(dynamic value) {
@@ -371,16 +473,6 @@ int? _integralValue(dynamic value) {
   return parsed.toInt();
 }
 
-/// The first alias carrying an exact integer; an invalid first
-/// alias (fractional, NaN, text) does not shadow a valid second.
-int? _firstIntegral(Map<String, dynamic> map, List<String> keys) {
-  for (final key in keys) {
-    final value = _integralValue(map[key]);
-    if (value != null) return value;
-  }
-  return null;
-}
-
 /// A count/limit, or null when the value carries no number — the
 /// distinction alias fallback needs, since a real 0 is usable
 /// while a NaN first alias must yield to the second. Counts and
@@ -397,20 +489,47 @@ int? _tryIntValue(dynamic value) {
   return parsed.round();
 }
 
-int? _firstInt(Map<String, dynamic> map, List<String> keys) {
-  for (final key in keys) {
-    final value = _tryIntValue(map[key]);
-    if (value != null) return value;
+/// Every alias carrying an exact integer, in alias order.
+List<int> _integralCandidates(Map<String, dynamic> map, List<String> keys) => [
+      for (final key in keys)
+        if (_integralValue(map[key]) != null) _integralValue(map[key])!,
+    ];
+
+/// The first alias carrying a non-negative exact integer: a -1
+/// "unknown" sentinel in the first alias must not bury a real key
+/// in the second.
+int? _firstNonNegativeIntegral(Map<String, dynamic> map, List<String> keys) {
+  for (final value in _integralCandidates(map, keys)) {
+    if (value >= 0) return value;
   }
   return null;
 }
 
-double? _firstDouble(Map<String, dynamic> map, List<String> keys) {
+/// The first alias whose count/limit sits in [min]..[max]; with
+/// none in range, the first number at all, for the caller to
+/// clamp as before.
+int? _firstIntInRange(
+    Map<String, dynamic> map, List<String> keys, int min, int max) {
+  int? first;
+  for (final key in keys) {
+    final value = _tryIntValue(map[key]);
+    if (value == null) continue;
+    first ??= value;
+    if (value >= min && value <= max) return value;
+  }
+  return first;
+}
+
+double? _firstDoubleInRange(
+    Map<String, dynamic> map, List<String> keys, double min, double max) {
+  double? first;
   for (final key in keys) {
     final value = _numericValue(map[key]);
-    if (value != null) return value;
+    if (value == null) continue;
+    first ??= value;
+    if (value >= min && value <= max) return value;
   }
-  return null;
+  return first;
 }
 
 /// A verdict flag however the payload spelled it: JSON true, the
@@ -421,7 +540,11 @@ bool _boolValue(dynamic value) {
   if (value is num) return value == 1;
   if (value is String) {
     final text = value.trim().toLowerCase();
-    return text == 'true' || text == '1';
+    return text == 'true' ||
+        text == '1' ||
+        text == 'yes' ||
+        text == '١' ||
+        text == '۱';
   }
   return false;
 }
@@ -457,13 +580,14 @@ class QuizAnswerCheck {
       explanation.isNotEmpty;
 
   factory QuizAnswerCheck.fromMap(Map<String, dynamic> map) {
-    final parsed = _firstIntegral(map, const ['correct_index', 'correctIndex']);
+    final parsed =
+        _firstNonNegativeIntegral(map, const ['correct_index', 'correctIndex']);
     return QuizAnswerCheck(
       // "true"/1 spellings are a correct verdict, not a wrong one:
       // reading only JSON true flipped a right answer to wrong
       // whenever the payload stringified its booleans.
       correct: _boolValue(map['correct']),
-      correctIndex: parsed != null && parsed >= 0 ? parsed : null,
+      correctIndex: parsed,
       correctAnswer:
           _firstScalar(map, const ['correct_answer', 'correctAnswer']),
       explanation: _scalarText(map['explanation']),
@@ -492,7 +616,11 @@ class QuizReviewItem {
 
   /// The key as an option position, or null when the server could not resolve
   /// one. Null is unknown, never "option 0".
-  int? get keyIndex => correctIndex >= 0 ? correctIndex : null;
+  int? get keyIndex =>
+      // An essay's stale key names no objective answer, however it
+      // arrived; handing it out let a reader judge a written
+      // question by position.
+      !isEssay && correctIndex >= 0 ? correctIndex : null;
 
   factory QuizReviewItem.fromMap(Map<String, dynamic> map) {
     return QuizReviewItem(
@@ -502,8 +630,9 @@ class QuizReviewItem {
       type: _questionType(map),
       // Missing/invalid key stays unknown (-1). Defaulting it to 0
       // revealed option 0 as the answer and marked picks of it right.
-      correctIndex:
-          _firstIntegral(map, const ['correct_index', 'correctIndex']) ?? -1,
+      correctIndex: _firstNonNegativeIntegral(
+              map, const ['correct_index', 'correctIndex']) ??
+          -1,
       correctAnswer:
           _firstScalar(map, const ['correct_answer', 'correctAnswer']),
       explanation: _scalarText(map['explanation']),
@@ -521,7 +650,7 @@ class QuizReviewModel {
   final List<QuizReviewItem> items;
 
   factory QuizReviewModel.fromMap(Map<String, dynamic> map) {
-    final raw = map['questions'];
+    final raw = _questionRows(map);
     // One row per position, first wins — the solve screen maps by
     // position and keeps the first, so a duplicated row carrying a
     // different key must not linger for another reader to pick up.
@@ -540,7 +669,7 @@ class QuizReviewModel {
       }
     }
     return QuizReviewModel(
-      quizId: _firstScalar(map, const ['quiz_id', 'quizId']),
+      quizId: _firstId(map, const ['quiz_id', 'quizId', 'id']),
       title: _firstScalar(map, const ['quiz_title', 'title']),
       items: List<QuizReviewItem>.unmodifiable(items),
     );
